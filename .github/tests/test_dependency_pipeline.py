@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 import importlib.util
+import io
+from contextlib import redirect_stdout
 import json
 import os
 from pathlib import Path
@@ -312,6 +314,70 @@ class GenericPolicyTests(unittest.TestCase):
         self.assertEqual(runner.classify_failure("config-presets-invalid"), "configuration_or_authentication")
         self.assertEqual(runner.classify_failure("Rate limit exceeded"), "rate_limit")
         self.assertEqual(runner.classify_failure("ECONNRESET"), "transient_provider_failure")
+
+    def test_http_counts_ignore_warnings_and_keep_earlier_structured_errors(self):
+        def record(level, url, status):
+            # Field placement matches the Renovate 44.14.7 err-serializer snapshot.
+            return {"level": level, "err": {"options": {"url": url}, "response": {"statusCode": status}}}
+
+        warning = record(40, "https://registry-1.docker.io/v2/private", 429)
+        github = record(50, "https://api.github.com/private?secret=not-output", 503)
+        hub = record(50, "https://hub.docker.com/v2/private", 429)
+        wrapped = {"level": 50, "err": {"err": hub["err"]}}
+        final = {"level": 50, "msg": "Other failure without HTTP evidence"}
+        lines = "\n".join(json.dumps(r) for r in (warning, github, hub, wrapped, final))
+        self.assertEqual(runner.error_http_counts(lines), {("github", "503"): 1, ("docker_hub", "429"): 2})
+        self.assertEqual(runner.error_http_counts("unstructured HTTP 429"), {})
+
+    def test_http_counts_never_expose_an_unknown_host_or_non_http_status(self):
+        record = {"level": 60, "err": {
+            "options": {"url": "https://private.example/token"},
+            "response": {"statusCode": 412, "body": "\u2028"},
+        }}
+        self.assertEqual(runner.error_http_counts(json.dumps(record, ensure_ascii=False)), {("unknown", "other"): 1})
+        record["err"]["response"]["statusCode"] = "429 secret"
+        self.assertEqual(runner.error_http_counts(json.dumps(record)), {})
+
+    def test_runner_reports_only_fixed_http_evidence_without_retrying_rate_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "dependency-automation-adopters.json").write_text(
+                json.dumps({"selected_repositories": ["example/private"]})
+            )
+            env = {
+                "GITHUB_WORKSPACE": temp, "RUNNER_TEMP": temp, "GITHUB_RUN_ID": "1",
+                "RENOVATE_TOKEN": "fixture-not-a-credential",
+                "RENOVATE_IMAGE": "renovate/renovate:44.14.7@sha256:" + "a" * 64,
+            }
+            budget = json.dumps({"resources": {"core": {"remaining": 500}, "graphql": {"remaining": 500}}})
+            def fake_run(command, **kwargs):
+                self.assertIn("LOG_FORMAT=json", command)
+                row = {"level": 50, "msg": "rate limit",
+                       "err": {"options": {"url": "https://api.github.com/example/private"},
+                               "response": {"statusCode": 429, "body": "raw-private-diagnostic"}}}
+                kwargs["stdout"].write(json.dumps(row).encode() + b"\n")
+                return subprocess.CompletedProcess(command, 1)
+
+            out = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                runner.subprocess, "check_output", return_value=budget
+            ), patch.object(runner.subprocess, "run", side_effect=fake_run) as invoke, redirect_stdout(out):
+                self.assertEqual(runner.main(), 1)
+            self.assertEqual(invoke.call_count, 1)
+            self.assertIn("failed: rate_limit", out.getvalue())
+            self.assertIn("github/HTTP 429: 1", out.getvalue())
+            self.assertNotIn("example/private", out.getvalue())
+            self.assertNotIn("raw-private-diagnostic", out.getvalue())
+
+    def test_retry_labels_match_native_json_messages_not_numeric_envelope_fields(self):
+        ordinary = {"level": 50, "time": "2026-12-19T05:20:00.503Z", "pid": 429, "hostname": "runner"}
+        for message, expected in (("ECONNRESET", "transient_provider_failure"),
+                                  ("status code 503", "transient_provider_failure"),
+                                  ("rate limit", "rate_limit"),
+                                  ("unrelated internal failure", "execution_failure")):
+            with self.subTest(message=message):
+                self.assertEqual(runner.classify_failure(message), expected)
+                self.assertEqual(runner.classify_failure(json.dumps({**ordinary, "msg": message})), expected)
 
     def test_six_hour_run_and_one_bounded_recovery_chain(self):
         renovate = (ROOT / ".github/workflows/renovate.yml").read_text()
