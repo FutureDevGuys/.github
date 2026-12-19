@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import time
+from urllib.parse import urlsplit
 
 
 ENVIRONMENT = (
@@ -28,6 +30,46 @@ def classify_failure(log: str) -> str:
     if any(value in text for value in ("etimedout", "econnreset", "socket hang up", "external-host-error", "status code 500", "status code 502", "status code 503", "status code 504")):
         return "transient_provider_failure"
     return "execution_failure"
+
+
+
+def error_http_counts(log: str) -> Counter[tuple[str, str]]:
+    """Count structured HTTP evidence from error records, not causal diagnoses."""
+    counts: Counter[tuple[str, str]] = Counter()
+    for line in log.split("\n"):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or type(record.get("level")) is not int or record["level"] < 50:
+            continue
+        # Shape pinned by Renovate 44.14.7's err-serializer snapshot.
+        err = record.get("err")
+        response = err.get("response") if isinstance(err, dict) else None
+        if not isinstance(response, dict) and isinstance(err, dict) and isinstance(err.get("err"), dict):
+            # ExternalHostError retains one nested HttpError as its err field.
+            err = err["err"]
+            response = err.get("response")
+        if not isinstance(response, dict):
+            continue
+        status = response.get("statusCode")
+        if type(status) is not int or not 100 <= status <= 599:
+            continue
+        options = err.get("options")
+        raw_url = options.get("url") if isinstance(options, dict) else None
+        try:
+            host = urlsplit(raw_url).hostname if isinstance(raw_url, str) else None
+        except ValueError:
+            host = None
+        provider = {
+            "api.github.com": "github", "github.com": "github",
+            "registry-1.docker.io": "docker_hub", "auth.docker.io": "docker_hub",
+            "index.docker.io": "docker_hub", "hub.docker.com": "docker_hub",
+            "ghcr.io": "ghcr", "registry.npmjs.org": "npm",
+        }.get(host, "unknown")
+        status_label = str(status) if status in (401, 403, 429, 500, 502, 503, 504) else "other"
+        counts[provider, status_label] += 1
+    return counts
 
 
 def main() -> int:
@@ -56,7 +98,7 @@ def main() -> int:
         for variable in ENVIRONMENT:
             if os.environ.get(variable):
                 command += ["--env", variable]
-        command += ["--env", "RENOVATE_CONFIG_FILE=/opt/renovate/config.js", "--env", "LOG_LEVEL=info", image]
+        command += ["--env", "RENOVATE_CONFIG_FILE=/opt/renovate/config.js", "--env", "LOG_LEVEL=info", "--env", "LOG_FORMAT=json", image]
         path = private / f"renovate-attempt-{attempt}.log"
         with path.open("wb") as log:
             path.chmod(0o600)
@@ -69,8 +111,16 @@ def main() -> int:
         if status == 0:
             print(f"Renovate completed successfully on attempt {attempt}; detailed logs are encrypted.")
             return 0
-        last_failure = "execution_timeout" if status == 124 else classify_failure(path.read_text(errors="replace"))
+        private_log = path.read_text(errors="replace") if status != 124 else ""
+        last_failure = "execution_timeout" if status == 124 else classify_failure(private_log)
         print(f"Renovate attempt {attempt} failed: {last_failure}.")
+        if status != 124:
+            counts = error_http_counts(private_log)
+            summary = ", ".join(
+                f"{provider}/HTTP {status}: {count}"
+                for (provider, status), count in sorted(counts.items())
+            )
+            print(f"Structured HTTP error counts (separate from retry classification): {summary or 'none'}.")
         if last_failure != "transient_provider_failure" or attempt == 2:
             break
         time.sleep(30)
