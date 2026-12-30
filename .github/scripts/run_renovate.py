@@ -72,14 +72,18 @@ def error_http_counts(log: str) -> Counter[tuple[str, str]]:
     return counts
 
 
+def validated_image(image: str) -> str:
+    if not re.fullmatch(r"renovate/renovate:[0-9]+\.[0-9]+\.[0-9]+@sha256:[a-f0-9]{64}", image):
+        raise ValueError("Renovate runtime must have an exact tag and digest")
+    return image
+
+
 def main() -> int:
     workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
     private = Path(os.environ["RUNNER_TEMP"]) / "dependency-private"
     private.mkdir(mode=0o700, exist_ok=True)
     cache = Path("/tmp/renovate/cache")
-    image = os.environ["RENOVATE_IMAGE"]
-    if not re.fullmatch(r"renovate/renovate:[0-9]+\.[0-9]+\.[0-9]+@sha256:[a-f0-9]{64}", image):
-        raise ValueError("Renovate runtime must have an exact tag and digest")
+    image = validated_image(os.environ["RENOVATE_IMAGE"])
     receipt = json.loads((workspace / "dependency-automation-adopters.json").read_text())
     os.environ["RENOVATE_REPOSITORIES"] = ",".join(receipt["selected_repositories"])
     os.environ["GITHUB_COM_TOKEN"] = os.environ.get("GITHUB_COM_TOKEN") or os.environ["RENOVATE_TOKEN"]

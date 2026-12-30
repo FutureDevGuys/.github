@@ -6,6 +6,10 @@
 
 The [repository README](../README.md#renovate) owns the shared dependency-automation workflow, current scheduling, encrypted cache/diagnostics, signing, and human approval interface. Native Renovate extraction and generic classification apply to every adopter. Repositories own optional package rules and hash-verified post-upgrade tasks in their own `renovate.json`; the central runner does not maintain workload path lists or script-version inventories.
 
+### Renovate for external callers
+
+Repositories outside FutureDevGuys can [preview or propose updates for one repository](../README.md#running-renovate-outside-futuredevguys) through `renovate-repository.yml`. This caller does not enroll in organization automation.
+
 ### Optional Docker image compatibility
 
 The shared `docker-image-compat.json` preset is callable from any repository with `extends: ["github>FutureDevGuys/.github:docker-image-compat#<SHA>"]`, replacing `<SHA>` with its reviewed 40-character central commit. Existing adopters retain their defaults until they opt in; this preset does not enroll a repository or create a runner.

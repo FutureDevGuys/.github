@@ -14,6 +14,27 @@ For existing manually held PRs, an approved review from a maintainer must target
 
 The sweep refreshes or requests a signed rebuild of a trusted manually held PR before waiting for approval, so the reviewer receives a current merge candidate. Repositories that need extra approval must configure `addLabels: ["manual-review"]` in the relevant package rule. That merge-time rule protects both existing and future PRs. Native dashboard approval only controls PR creation and must not be confused with merge authorization. Renovate preserves labels edited by another account, so an initial migration may also require reconciling old missing classification labels once.
 
+### Running Renovate outside FutureDevGuys
+
+On GitHub.com, call [Renovate one repository](.github/workflows/renovate-repository.yml) from the repository you want to update. Replace `FULL_COMMIT_SHA` with a reviewed 40-character commit of this repository. That revision supplies the runner, image digest and shared preset. FutureDevGuys repositories continue to use the organization marker.
+
+```yaml
+name: Preview dependency updates
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+jobs:
+  renovate:
+    uses: FutureDevGuys/.github/.github/workflows/renovate-repository.yml@FULL_COMMIT_SHA
+```
+
+The default preview uses the caller's read-only GitHub token and reports aggregate counts. For PRs, add `with: {dry-run: false}` and map `secrets: {RENOVATE_TOKEN: "${{ secrets.RENOVATE_TOKEN }}"}` on the calling job. Use [a bot credential scoped to that repository](https://docs.renovatebot.com/modules/platform/github/) with workflow access if updating Actions. Use trusted triggers on the default branch and only one writer per repository. Never pass inherited secrets.
+
+The caller controls scheduling. There is no organization inventory scan, shared cache, signing key, post-upgrade hook allowance or merge sweep. The labels in the preset still apply. Test locally with Python 3 and Mike Farah's yq v4 using `python3 -m unittest discover -s .github/tests`.
+
 ### Latest Docker images
 
 Use normal Compose syntax: `image: vendor/application:latest@sha256:<current-digest>`. Renovate's built-in Compose manager updates the digest while preserving `latest`. The shared preset enables digest pinning and applies no release-age delay to digest updates. A plain `latest` tag is initially pinned by Renovate; no executable comment or per-image central rule is needed. A Git-backed deployment owner can deploy the merged change through its normal webhook.

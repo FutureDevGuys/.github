@@ -1,0 +1,38 @@
+name: Renovate one repository
+
+on:
+  workflow_call:
+    inputs:
+      dry-run:
+        description: Preview changes without writing to GitHub
+        type: boolean
+        default: true
+    secrets:
+      RENOVATE_TOKEN:
+        description: Caller-owned bot token scoped to the calling repository, required for writes
+        required: false
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  renovate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the shared policy at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: FutureDevGuys/.github
+          # actionlint 1.7.12 predates job.workflow_sha. Never default to a branch.
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha || 'refs/invalid/missing-sha' }}
+          persist-credentials: false
+
+      - name: Run Renovate for the caller
+        shell: bash
+        env:
+          RENOVATE_TOKEN: ${{ inputs.dry-run && github.token || secrets.RENOVATE_TOKEN }}
+          RENOVATE_DRY_RUN: ${{ inputs.dry-run && 'full' || 'off' }}
+        run: python3 .github/scripts/renovate_repository.py
