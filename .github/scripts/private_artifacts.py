@@ -21,7 +21,7 @@ def crypt(source: Path, destination: Path, decrypt: bool = False) -> None:
             "gpg", "--batch", "--yes", "--no-symkey-cache", "--pinentry-mode", "loopback",
             "--homedir", home, "--passphrase-fd", "0", "--output", str(destination),
         ]
-        command += ["--decrypt"] if decrypt else ["--symmetric", "--cipher-algo", "AES256", "--force-mdc"]
+        command += ["--decrypt"] if decrypt else ["--compress-algo", "none", "--symmetric", "--cipher-algo", "AES256", "--force-mdc"]
         result = subprocess.run(command + [str(source)], input=key.encode(), capture_output=True)
         if result.returncode:
             destination.unlink(missing_ok=True)
@@ -39,20 +39,26 @@ def pack(source: Path, destination: Path) -> None:
         crypt(archive, destination)
 
 
+def safe_member(member: tarfile.TarInfo, directory: str) -> tarfile.TarInfo:
+    parts = Path(member.name).parts
+    if not parts or parts[0] != "payload" or ".." in parts or not (member.isfile() or member.isdir()):
+        raise ValueError("encrypted artifact contains an unsafe archive member")
+    return tarfile.data_filter(member, directory)
+
+
 def unpack(source: Path, destination: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="dependency-unpack-") as temporary:
+    # Validate during extraction into a private staging directory. Publish only
+    # after the full stream passes, without a second gzip scan or tree copy.
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="dependency-unpack-", dir=destination.parent) as temporary:
         archive = Path(temporary) / "payload.tar.gz"
         crypt(source, archive, decrypt=True)
         with tarfile.open(archive) as handle:
-            for member in handle.getmembers():
-                parts = Path(member.name).parts
-                if not parts or parts[0] != "payload" or ".." in parts or member.issym() or member.islnk():
-                    raise ValueError("encrypted artifact contains an unsafe archive member")
-            handle.extractall(temporary, filter="data")
+            handle.extractall(temporary, filter=safe_member)
         payload = Path(temporary) / "payload"
-        destination.mkdir(parents=True, exist_ok=True)
-        import shutil
-        shutil.copytree(payload, destination, dirs_exist_ok=True)
+        if not payload.is_dir():
+            raise ValueError("missing payload directory")
+        payload.replace(destination)
 
 
 def main() -> int:

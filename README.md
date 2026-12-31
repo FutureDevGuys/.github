@@ -82,6 +82,16 @@ Detailed logs and private merge evidence are encrypted before upload; only aggre
 
 The runtime passes both the platform token and `GITHUB_COM_TOKEN`, with an explicit authenticated GitHub host rule. A dedicated `GITHUB_COM_TOKEN` secret is used when present, otherwise the existing platform token is reused. This avoids anonymous GitHub API limits during preset/changelog/tool lookup. The low per-repository PR creation rate and complete persistent cache reduce repeat work. Open review-held PRs do not consume a concurrent-PR or branch cap, so they cannot starve routine updates; the API-budget guard and runtime timeout still bound each run. Only the two newest encrypted cache snapshots are retained, avoiding storage growth from four runs per day; private diagnostics expire separately after seven days. Network/server failures get one bounded retry; authentication/configuration failures and exhausted API budgets do not trigger a futile retry loop. Scheduled runs provide recovery after provider outages or quota resets.
 
+### How the central runner saves work
+
+The organization marker stays manual. Each scheduled scan checks the full inventory, including unchanged repositories, because a new upstream release can appear without a local commit. A transient retry skips repositories with an explicit successful completion and no reported error. Missing completion evidence keeps a repository in the retry. Ambiguous or global errors retain the full retry set. The original one-retry cap, rate guards and merge follow-up still apply.
+
+The merge sweep can defer commit and file pagination for a clean, current branch waiting on a human. It still prepares stale or blocked branches, verifies exact-head approval and reloads the evidence before a merge. Never disable required checks to save minutes. A private caller or downstream private PR job can still consume the owner's included compute.
+
+Automatic recovery passes only the originating run ID. The next job downloads the encrypted evidence, extracts the nonempty target list privately and validates it against fresh marker discovery. If the evidence is unavailable, invalid or stale, let the next scheduled scan recover. Never type private repository names in dispatch inputs. For a manual test, choose `dryRun: full` and a public adopter or leave the selection blank. Leave both recovery fields at their defaults.
+
+The cache is compressed once, encrypted, uploaded without extra compression and restored in one pass into a private staging directory. Use an empty or absent destination for restore. Encryption protects stored artifacts. The runner processes plaintext while executing, so keep sensitive inputs and diagnostics out of public workflow logs.
+
 ## Required Actions secrets
 
 - `RENOVATE_TOKEN` for the configured automation principal

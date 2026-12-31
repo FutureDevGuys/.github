@@ -161,10 +161,24 @@ class Sweep:
             needs_approval = bool(labels & REVIEW_HOLDS) or "automerge-candidate" not in labels
             head = pr["head"]["sha"]
             base = api.api(f"{prefix}/commits/{quote(default_branch, safe='')}")["sha"]
-            commits = api.pages(f"{prefix}/pulls/{number}/commits")
-            files = api.pages(f"{prefix}/pulls/{number}/files")
             comparison = api.api(f"{prefix}/compare/{base}...{head}")
             normalized = normalized_pr(pr)
+            # A complete comparison can prove a held head needs no preparation.
+            # It can only defer work. Every mutation uses fresh paginated PR data.
+            check_approval_first = (
+                needs_approval and pr.get("mergeable_state") == "clean"
+                and comparison.get("status") == "ahead"
+                and evaluate_refresh_candidate(
+                    repository=repository, policy=self.policy, pull_request=normalized,
+                    commits=comparison.get("commits"), changed_files=comparison.get("files"),
+                    comparison=comparison, current_base_sha=base,
+                )["action"] == "continue"
+            )
+            if check_approval_first and not human_approved(api, repository, pr):
+                self.record(repository, number, "human", "approval_required")
+                return
+            commits = api.pages(f"{prefix}/pulls/{number}/commits")
+            files = api.pages(f"{prefix}/pulls/{number}/files")
             refresh = evaluate_refresh_candidate(repository=repository, policy=self.policy, pull_request=normalized, commits=commits, changed_files=files, comparison=comparison, current_base_sha=base)
             if refresh["action"] == "block":
                 if refresh["reason"] in {"comparison_evidence_stale", "protected_caller_changed", "refresh_committer_protected_change"}:
@@ -206,7 +220,7 @@ class Sweep:
                     self.record(repository, number, "pending", "refresh_in_progress")
                     return
                 continue
-            if needs_approval and not human_approved(api, repository, pr):
+            if needs_approval and not check_approval_first and not human_approved(api, repository, pr):
                 self.record(repository, number, "human", "approval_required")
                 return
             checks = api.api(f"{prefix}/commits/{head}/check-runs?per_page=100")

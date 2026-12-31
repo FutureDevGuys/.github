@@ -72,6 +72,34 @@ def error_http_counts(log: str) -> Counter[tuple[str, str]]:
     return counts
 
 
+def retry_targets(repositories: list[str], log: str) -> list[str]:
+    """Only skip proven successes when every error belongs to a selected repo."""
+    selected = set(repositories)
+    finished = set()
+    failed = set()
+    for line in log.split("\n"):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue  # Docker pull progress is not JSON.
+        if not isinstance(event, dict):
+            continue
+        repo = event.get("repository")
+        level = event.get("level")
+        if type(level) is int and level >= 50:
+            if not isinstance(repo, str) or repo not in selected:
+                return repositories
+            failed.add(repo)
+        if event.get("msg") == "Repository finished" and isinstance(repo, str):
+            if event.get("result") == "done":
+                finished.add(repo)
+            else:
+                failed.add(repo)
+    if not failed.intersection(selected):
+        return repositories
+    return [repo for repo in repositories if repo in failed or repo not in finished]
+
+
 def validated_image(image: str) -> str:
     if not re.fullmatch(r"renovate/renovate:[0-9]+\.[0-9]+\.[0-9]+@sha256:[a-f0-9]{64}", image):
         raise ValueError("Renovate runtime must have an exact tag and digest")
@@ -85,11 +113,14 @@ def main() -> int:
     cache = Path("/tmp/renovate/cache")
     image = validated_image(os.environ["RENOVATE_IMAGE"])
     receipt = json.loads((workspace / "dependency-automation-adopters.json").read_text())
-    os.environ["RENOVATE_REPOSITORIES"] = ",".join(receipt["selected_repositories"])
+    targets = receipt["selected_repositories"]
+    if not targets:
+        raise ValueError("Renovate requires explicit repository targets")
     os.environ["GITHUB_COM_TOKEN"] = os.environ.get("GITHUB_COM_TOKEN") or os.environ["RENOVATE_TOKEN"]
     os.environ["GH_TOKEN"] = os.environ["RENOVATE_TOKEN"]
     last_failure = "execution_failure"
     for attempt in (1, 2):
+        os.environ["RENOVATE_REPOSITORIES"] = ",".join(targets)
         limits = json.loads(subprocess.check_output(["gh", "api", "rate_limit"], text=True))
         budgets = [limits["resources"][key] for key in ("core", "graphql")]
         if any(budget["remaining"] < 500 for budget in budgets):
@@ -127,6 +158,9 @@ def main() -> int:
             print(f"Structured HTTP error counts (separate from retry classification): {summary or 'none'}.")
         if last_failure != "transient_provider_failure" or attempt == 2:
             break
+        pending = retry_targets(targets, private_log)
+        print(f"Retrying {len(pending)} of {len(targets)} repositories.")
+        targets = pending
         time.sleep(30)
     print("Renovate did not complete; cache and private diagnostics will be preserved for recovery.")
     return 1

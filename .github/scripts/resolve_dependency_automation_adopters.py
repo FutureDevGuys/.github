@@ -351,7 +351,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--base-policy", type=Path)
     parser.add_argument("--effective-policy", type=Path)
-    parser.add_argument(
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--requested-file", type=Path, help="Nonempty JSON list from encrypted recovery.")
+    selection.add_argument(
         "--requested",
         default="",
         help="Optional comma-separated subset for a manual Renovate run.",
@@ -392,6 +394,12 @@ def main() -> int:
         requested = [
             value.strip() for value in args.requested.split(",") if value.strip()
         ]
+        if args.requested_file:
+            requested = json.loads(args.requested_file.read_text(encoding="utf-8"))
+            if not isinstance(requested, list) or not requested or not all(
+                isinstance(value, str) and value for value in requested
+            ):
+                raise ContractError("recovery requires a nonempty repository list")
         if requested:
             available = set(receipt["selected_repositories"])
             unknown = sorted(set(requested) - available)

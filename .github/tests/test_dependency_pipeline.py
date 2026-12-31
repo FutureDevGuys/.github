@@ -40,6 +40,7 @@ class FakeGitHub:
             "commits": 1, "changed_files": 1, "labels": [{"name": "automerge-candidate"}],
             "mergeable": True, "mergeable_state": "clean", "merged_at": None, "merge_commit_sha": None,
         }
+        self.files = [{"filename": "compose.yaml"}]
         self.operations = []
         self.checks = {"total_count": 0, "check_runs": []}
         self.authority = "c" * 40
@@ -57,7 +58,7 @@ class FakeGitHub:
         if path.endswith("/commits"):
             return deepcopy(self.commits)
         if path.endswith("/files"):
-            return [{"filename": "compose.yaml"}]
+            return deepcopy(self.files)
         if path.endswith("/reviews"):
             return self.reviews
         if path.endswith("/events"):
@@ -94,7 +95,7 @@ class FakeGitHub:
             left, right = path.rsplit("/", 1)[1].split("...")
             if left == right:
                 return {"base_commit": {"sha": left}, "merge_base_commit": {"sha": left}, "status": "identical", "ahead_by": 0, "behind_by": 0, "commits": []}
-            return {"base_commit": {"sha": left}, "merge_base_commit": {"sha": self.pr["base"]["sha"]}, "status": "diverged" if self.behind else "ahead", "ahead_by": 1, "behind_by": 1 if self.behind else 0, "commits": [{"sha": right}]}
+            return {"base_commit": {"sha": left}, "merge_base_commit": {"sha": self.pr["base"]["sha"]}, "status": "diverged" if self.behind else "ahead", "ahead_by": 1, "behind_by": 1 if self.behind else 0, "commits": deepcopy(self.commits), "files": deepcopy(self.files)}
         if "/check-runs?" in path:
             return self.checks
         if "/status?" in path:
@@ -128,6 +129,57 @@ class MergePipelineTests(unittest.TestCase):
         self.run_candidate()
         self.assertTrue(self.api.assert_expected_merge)
         self.assertEqual(self.sweep.records[-1]["reason"], "merge_verified")
+
+    def test_current_unapproved_hold_avoids_commit_and_file_pages(self):
+        self.api.pr["labels"].append({"name": "manual-review"})
+        with patch.object(self.api, "pages", wraps=self.api.pages) as pages:
+            self.run_candidate()
+        self.assertEqual([call.args[0].split("/")[-1] for call in pages.call_args_list], ["reviews"])
+        self.assertEqual(self.sweep.records[-1]["reason"], "approval_required")
+        self.assertTrue(all(op[0] == "GET" for op in self.api.operations))
+
+    def test_untrusted_held_commit_stays_blocked_before_review(self):
+        self.api.pr["labels"].append({"name": "manual-review"})
+        self.api.commits[0]["commit"]["author"]["name"] = "Untrusted"
+        self.run_candidate()
+        self.assertEqual(self.sweep.records[-1]["reason"], "untrusted_commit_identity")
+        self.assertFalse(self.api.pr["merged"])
+
+    def test_held_protected_refresh_still_requires_rebuild_before_review(self):
+        self.api.pr["labels"].append({"name": "manual-review"})
+        self.api.files = [{"filename": ".github/workflows/ci.yml"}]
+        identity = self.api.policy["trusted_renovate_identity"]
+        self.api.commits[0]["commit"]["committer"] = {
+            "name": identity["refresh_committer_name"], "email": identity["refresh_committer_email"],
+        }
+        self.run_candidate()
+        self.assertEqual(self.sweep.records[-1]["reason"], "refresh_committer_protected_change")
+        self.assertEqual(self.sweep.recovery, {self.api.repository})
+
+    def test_incomplete_comparison_loads_full_pr_pages(self):
+        self.api.pr["labels"].append({"name": "manual-review"})
+        original = self.api.api
+        def api(path, method="GET", data=None):
+            response = original(path, method, data)
+            if "/compare/" in path:
+                response.pop("files")
+            return response
+        self.api.api = api
+        with patch.object(self.api, "pages", wraps=self.api.pages) as pages:
+            self.run_candidate()
+        self.assertEqual([call.args[0].split("/")[-1] for call in pages.call_args_list],
+                         ["commits", "files", "reviews"])
+        self.assertEqual(self.sweep.records[-1]["reason"], "approval_required")
+
+    def test_held_stale_branch_is_prepared_and_needs_new_approval(self):
+        self.api.pr["labels"].append({"name": "manual-review"})
+        self.api.behind = True
+        self.api.pr["base"]["sha"] = "9" * 40
+        self.api.reviews = [{"state": "APPROVED", "commit_id": self.api.head, "user": {"login": "maintainer"}}]
+        self.run_candidate()
+        self.assertTrue(self.api.refreshed)
+        self.assertFalse(self.api.pr["merged"])
+        self.assertEqual(self.sweep.records[-1]["reason"], "approval_required")
 
     def test_failed_checks_prevent_merge(self):
         self.api.checks = {"total_count": 1, "check_runs": [{"name": "test", "head_sha": self.api.head, "status": "completed", "conclusion": "failure"}]}
@@ -338,6 +390,45 @@ class GenericPolicyTests(unittest.TestCase):
         record["err"]["response"]["statusCode"] = "429 secret"
         self.assertEqual(runner.error_http_counts(json.dumps(record)), {})
 
+    def test_retry_excludes_only_completed_unambiguous_successes(self):
+        targets = ["example/finished", "example/failed", "example/unseen"]
+        done = {"repository": targets[0], "msg": "Repository finished", "result": "done"}
+        error = {"repository": targets[1], "level": 50, "msg": "ECONNRESET"}
+        log = "\n".join(json.dumps(event) for event in (done, error))
+        self.assertEqual(runner.retry_targets(targets, log), targets[1:])
+        for ambiguous in ({"level": 50}, {**error, "repository": "unselected"}, {**error, "repository": targets[0]}):
+            self.assertEqual(runner.retry_targets(targets, log + "\n" + json.dumps(ambiguous)), targets)
+        self.assertEqual(runner.retry_targets(targets, "ECONNRESET"), targets)
+
+    def test_transient_retry_sends_only_unfinished_targets_to_container(self):
+        with tempfile.TemporaryDirectory() as temp:
+            targets = ["example/ok", "example/fail", "example/unseen"]
+            (Path(temp) / "dependency-automation-adopters.json").write_text(
+                json.dumps({"selected_repositories": targets})
+            )
+            env = {
+                "GITHUB_WORKSPACE": temp, "RUNNER_TEMP": temp, "GITHUB_RUN_ID": "2",
+                "RENOVATE_TOKEN": "fixture", "RENOVATE_IMAGE": "renovate/renovate:1.2.3@sha256:" + "a" * 64,
+            }
+            actual = []
+            def docker(command, **kwargs):
+                self.assertIn("RENOVATE_REPOSITORIES", command)
+                actual.append(os.environ["RENOVATE_REPOSITORIES"])
+                if len(actual) == 1:
+                    for row in ({"repository": targets[0], "msg": "Repository finished", "result": "done"},
+                                {"repository": targets[1], "level": 50, "msg": "ECONNRESET"}):
+                        kwargs["stdout"].write(json.dumps(row).encode() + b"\n")
+                return subprocess.CompletedProcess(command, int(len(actual) == 1))
+
+            budget = json.dumps({"resources": {key: {"remaining": 500} for key in ("core", "graphql")}})
+            out = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(runner.time, "sleep"), patch.object(
+                runner.subprocess, "check_output", return_value=budget
+            ), patch.object(runner.subprocess, "run", side_effect=docker), redirect_stdout(out):
+                self.assertEqual(runner.main(), 0)
+            self.assertEqual(actual, [",".join(targets), ",".join(targets[1:])])
+            self.assertNotIn("example/", out.getvalue())
+
     def test_runner_reports_only_fixed_http_evidence_without_retrying_rate_limit(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -389,6 +480,7 @@ class GenericPolicyTests(unittest.TestCase):
         self.assertNotIn('inputs.allowRecovery == null', merge)
         self.assertIn("github.event_name == 'schedule' || inputs.allowRecovery", merge)
         self.assertIn('-f recovery=true', merge)
+        self.assertIn("steps.evidence.outcome == 'success'", merge)
         self.assertIn('Retain only two encrypted cache snapshots', renovate)
         self.assertIn('reverse | .[2:][] | .id', renovate)
         for text in (renovate, merge):
@@ -408,6 +500,7 @@ class PrivateArtifactTests(unittest.TestCase):
             with patch.dict(os.environ, {"ARTIFACT_ENCRYPTION_KEY": "fixture-only-not-a-real-token"}):
                 artifacts.pack(source, encrypted)
                 self.assertNotIn(b"private fixture", encrypted.read_bytes())
+                (root / "restored").mkdir()
                 artifacts.unpack(encrypted, root / "restored")
             self.assertEqual((root / "restored/private.json").read_text(), (source / "private.json").read_text())
             with patch.dict(os.environ, {"ARTIFACT_ENCRYPTION_KEY": "wrong-fixture-key"}):
