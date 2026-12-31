@@ -102,7 +102,7 @@ def public_summary(records, calls, remaining, failures):
     return {"schema_version": 1, "outcomes": dict(Counter(row["outcome"] for row in records)), "reasons": dict(Counter(row["reason"] for row in records)), "api_requests": calls, "api_remaining": remaining, "operational_failures": failures}
 
 
-def human_approved(api, repository, pr):
+def human_approved(api, repository, pr, *, users_only=False):
     """Approval binds to this exact head; a later commit needs a new approval."""
     head = pr["head"]["sha"]
     reviews = api.pages(f"repos/{repository}/pulls/{pr['number']}/reviews")
@@ -110,7 +110,11 @@ def human_approved(api, repository, pr):
     for review in reviews:
         if review.get("state") in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
             latest[review["user"]["login"]] = review
-    actors = {review["user"]["login"] for review in latest.values() if review.get("state") == "APPROVED" and review.get("commit_id") == head}
+    actors = {
+        review["user"]["login"] for review in latest.values()
+        if review.get("state") == "APPROVED" and review.get("commit_id") == head
+        and (not users_only or review["user"].get("type") == "User")
+    }
     marker = f"merge:{head}"
     if any(label["name"] == marker for label in pr.get("labels", [])):
         events = api.pages(f"repos/{repository}/issues/{pr['number']}/events")
@@ -128,7 +132,9 @@ def human_approved(api, repository, pr):
 
 
 class Sweep:
-    def __init__(self, api, policy, private):
+    def __init__(self, api, policy, private, *, caller=None):
+        self.caller = caller
+        self.merged_sha = ""
         self.api = api
         self.policy = policy
         self.private = private
@@ -141,6 +147,9 @@ class Sweep:
         self.records.append({"repository": repository, "pull_request": number, "outcome": outcome, "reason": reason})
 
     def request_rebuild(self, repository, pr, reason):
+        if self.caller and self.caller.dry_run:
+            self.record(repository, pr["number"], "preview", "would_request_rebase")
+            return
         labels = {label["name"] for label in pr.get("labels", [])}
         if "rebase" not in labels:
             self.api.api(f"repos/{repository}/issues/{pr['number']}/labels", "POST", {"labels": ["rebase"]})
@@ -155,10 +164,14 @@ class Sweep:
             if pr["state"] != "open" or pr.get("draft") or pr["base"]["ref"] != default_branch or not pr["head"]["ref"].startswith("renovate/"):
                 return
             labels = {label["name"] for label in pr.get("labels", [])}
-            if labels & HARD_HOLDS:
+            normalized_labels = {name.casefold() for name in labels}
+            if normalized_labels & HARD_HOLDS:
                 self.record(repository, number, "human", "explicit_hold")
                 return
-            needs_approval = bool(labels & REVIEW_HOLDS) or "automerge-candidate" not in labels
+            if self.caller and not self.caller.matches(pr):
+                self.record(repository, number, "pending", "proposal_changed")
+                return
+            needs_approval = bool(normalized_labels & REVIEW_HOLDS) or "automerge-candidate" not in labels
             head = pr["head"]["sha"]
             base = api.api(f"{prefix}/commits/{quote(default_branch, safe='')}")["sha"]
             comparison = api.api(f"{prefix}/compare/{base}...{head}")
@@ -166,7 +179,7 @@ class Sweep:
             # A complete comparison can prove a held head needs no preparation.
             # It can only defer work. Every mutation uses fresh paginated PR data.
             check_approval_first = (
-                needs_approval and pr.get("mergeable_state") == "clean"
+                not self.caller and needs_approval and pr.get("mergeable_state") == "clean"
                 and comparison.get("status") == "ahead"
                 and evaluate_refresh_candidate(
                     repository=repository, policy=self.policy, pull_request=normalized,
@@ -179,6 +192,8 @@ class Sweep:
                 return
             commits = api.pages(f"{prefix}/pulls/{number}/commits")
             files = api.pages(f"{prefix}/pulls/{number}/files")
+            if self.caller:
+                needs_approval = self.caller.review_required(api, pr, commits, files) or needs_approval
             refresh = evaluate_refresh_candidate(repository=repository, policy=self.policy, pull_request=normalized, commits=commits, changed_files=files, comparison=comparison, current_base_sha=base)
             if refresh["action"] == "block":
                 if refresh["reason"] in {"comparison_evidence_stale", "protected_caller_changed", "refresh_committer_protected_change"}:
@@ -195,6 +210,9 @@ class Sweep:
                 self.request_rebuild(repository, pr, "signed_rebuild_required")
                 return
             if refresh["action"] == "refresh":
+                if self.caller:
+                    self.request_rebuild(repository, pr, "stale_proposal")
+                    return
                 if refresh_pass == 2:
                     self.record(repository, number, "pending", "base_kept_advancing")
                     return
@@ -220,7 +238,9 @@ class Sweep:
                     self.record(repository, number, "pending", "refresh_in_progress")
                     return
                 continue
-            if needs_approval and not check_approval_first and not human_approved(api, repository, pr):
+            if self.caller and self.merged_sha:
+                return  # Only queue stale branches once a caller has a build target.
+            if needs_approval and not check_approval_first and not human_approved(api, repository, pr, users_only=bool(self.caller)):
                 self.record(repository, number, "human", "approval_required")
                 return
             checks = api.api(f"{prefix}/commits/{head}/check-runs?per_page=100")
@@ -235,7 +255,9 @@ class Sweep:
             current_base = api.api(f"{prefix}/commits/{quote(default_branch, safe='')}")["sha"]
             if authorization_surface(current) != authorization_surface(pr) or current_base != base:
                 continue
-            if needs_approval and not human_approved(api, repository, current):
+            if self.caller and self.caller.review_required(api, current, commits, files):
+                needs_approval = True
+            if needs_approval and not human_approved(api, repository, current, users_only=bool(self.caller)):
                 self.record(repository, number, "human", "approval_required")
                 return
             final_checks = api.api(f"{prefix}/commits/{head}/check-runs?per_page=100")
@@ -250,9 +272,13 @@ class Sweep:
                 else:
                     self.record(repository, number, "pending", "branch_protection_or_mergeability")
                 return
-            authority = api.api(f"repos/{self.authority}/commits/main")["sha"]
+            branch = quote(default_branch, safe="") if self.caller else "main"
+            authority = api.api(f"repos/{self.authority}/commits/{branch}")["sha"]
             if authority != self.authority_sha:
                 self.record(repository, number, "pending", "central_authority_advanced")
+                return
+            if self.caller and self.caller.dry_run:
+                self.record(repository, number, "preview", "would_merge")
                 return
             try:
                 response = api.api(f"{prefix}/pulls/{number}/merge", "PUT", {"sha": head, "merge_method": "squash"})
@@ -277,6 +303,9 @@ class Sweep:
                 self.record(repository, number, "blocked", "merge_postcondition_unknown")
                 return
             self.record(repository, number, "merged", "merge_verified")
+            self.merged_sha = merge_sha
+            if self.caller:
+                return  # Caller repositories control their own branch cleanup.
             ref = "heads/" + pr["head"]["ref"]
             try:
                 existing = api.api(f"{prefix}/git/ref/{ref}")

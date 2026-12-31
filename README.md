@@ -64,6 +64,43 @@ The default preview uses the caller's read-only GitHub token and reports aggrega
 
 The caller controls scheduling. There is no organization inventory scan, shared cache, signing key, post-upgrade hook allowance or merge sweep. The labels in the preset still apply. Test locally with Python 3 and Mike Farah's yq v4 using `python3 -m unittest discover -s .github/tests`.
 
+#### Optional checked merges for external repositories
+
+Use [the caller-only merger](.github/workflows/automerge-repository.yml) alongside the temporary-token writer when you want routine updates merged after CI. The writer alone never merges. This option trusts the calling repository's write-capable workflows, which share the GitHub Actions bot identity. A verified bot signature does not uniquely identify the workflow. Restrict write access to trusted workflows and require up-to-date branches with required status checks. Merge jobs run one at a time per repository, but the GitHub merge API binds only the head SHA. Strict branch protection covers concurrent writes outside this job. The built-in token still needs a maintainer to start PR checks after each update.
+
+For unattended PR checks, install the hosted Renovate App and extend `github>FutureDevGuys/.github:renovate-config` in your Renovate config. Use it as your only writer. A separately operated GitHub App writer using [the same preset](renovate-config.json) also works if it meets the identity requirements. The shared writer does not mint App installation tokens. Set `trusted-bot-id` under `with` to the numeric **bot user ID** as a quoted string. Verify it independently using the trusted app's account with `gh api 'users/APP-SLUG[bot]' --jq .id`. The app must make GitHub-signed commits with its bot identity and apply the preset labels. The merger still uses only the caller's temporary token. A human account or PAT writer is ineligible.
+
+Save this separate example in `.github/workflows/merge-dependencies.yml`. Set `Check` to the name of your pull request workflow and `verify` to the exact successful check name it produces. Use a reviewed full SHA instead of `main` to pin the implementation. Set `dry-run: true` under `with` for an initial evaluation. Remove it to enable writes.
+
+```yaml
+name: Merge dependency updates
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '13 6 * * 1'
+  workflow_run:
+    workflows: [Check]
+    types: [completed]
+permissions: {}
+jobs:
+  merge:
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    uses: FutureDevGuys/.github/.github/workflows/automerge-repository.yml@main
+    with:
+      required-check: verify
+```
+
+A successful CI event evaluates only its own head. Manual dispatch or a schedule on the default branch evaluates open proposals and can merge at most one per run. The weekly retry catches late checks, later approvals and superseded pending jobs. Each merge makes other branches stale. For active projects run both writer and retry daily to avoid waiting a week for each rebase. Schedule it ahead of your writer so rebase requests can be picked up on the next pass. The job checks out only shared code. It never runs the proposed code, downloads PR artifacts or inherits secrets. The PR must be a same-repository `renovate/` branch with one verified commit from the selected bot and bot-applied `renovate` and `automerge-candidate` labels. Workflow edits require separate handling. Changes under `.github/` and past or current review holds need a maintainer approval on the current head. Removing a review label does not authorize a merge. Explicit holds still win.
+
+Approve pending CI runs in GitHub when necessary. Once CI passes, check the merge job's aggregate reasons. For `approval_required`, review that exact revision and run **Merge dependency updates** manually after approval. A stale branch gets a `rebase` request for the next Renovate pass. Recheck the new head. All observed checks and statuses must succeed, including unrelated jobs. Skipped, neutral, pending or failed jobs block merging. The named check must appear exactly once. Avoid duplicate push and PR checks on the same branch and approve the original CI run. The current limit is 100 check runs and 100 statuses per head. Enable squash merging in the caller. GitHub's native auto-merge setting is optional.
+
+The job returns `merged-sha` only after verifying the squash commit and its parent. A merge using the temporary token ordinarily does not trigger push workflows. If your project needs a post-merge build, use a separate caller job that checks this output against the current default branch before dispatch. Keep project-specific build and release permissions out of the merger. If post-merge verification fails, check the merged PR and its squash parent before manually starting any missing build. A later sweep only sees open PRs.
+
 ### Latest Docker images
 
 Use normal Compose syntax: `image: vendor/application:latest@sha256:<current-digest>`. Renovate's built-in Compose manager updates the digest while preserving `latest`. The shared preset enables digest pinning and applies no release-age delay to digest updates. A plain `latest` tag is initially pinned by Renovate; no executable comment or per-image central rule is needed. A Git-backed deployment owner can deploy the merged change through its normal webhook.

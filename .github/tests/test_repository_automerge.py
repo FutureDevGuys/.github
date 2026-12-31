@@ -1,0 +1,263 @@
+"""Exercise the reusable merger from its event file through the GitHub API boundary."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+import io
+import json
+import os
+import subprocess
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_dependency_pipeline import FakeGitHub, ROOT
+import automerge_repository as merger
+
+
+class CallerAPI(FakeGitHub):
+    def __init__(self):
+        super().__init__()
+        self.repository = "example/project"
+        self.repo = {"id": 42, "node_id": "R_example", "owner": {"login": "example"},
+                     "full_name": self.repository, "default_branch": "stable", "allow_squash_merge": True}
+        self.bot = {"id": 41898282, "login": "github-actions[bot]", "type": "Bot",
+                    "node_id": "MDM6Qm90NDE4OTgyODI="}
+        self.pr["head"]["repo"] = deepcopy(self.repo)
+        self.pr["base"].update(repo=deepcopy(self.repo), ref="stable")
+        self.pr["user"] = self.bot
+        self.pr["labels"].append({"name": "renovate"})
+        self.events = [{"event": "labeled", "actor": self.bot, "label": label} for label in self.pr["labels"]]
+        self.commits[0].update(author=self.bot, committer={"id": 19864447}, parents=[{"sha": self.base}])
+        self.commits[0]["commit"].update(
+            author={"name": "github-actions[bot]", "email": "41898282+github-actions[bot]@users.noreply.github.com"},
+            committer={"name": "GitHub", "email": "noreply@github.com"})
+        self.checks = {"total_count": 1, "check_runs": [{
+            "head_sha": self.head, "name": "verify", "status": "completed",
+            "conclusion": "success", "app": {"slug": "github-actions"},
+        }]}
+
+    def pages(self, path):
+        if "/pulls?" in path:
+            return [deepcopy(self.pr)]
+        return super().pages(path)
+
+    def api(self, path, method="GET", data=None):
+        if path == f"user/{self.bot['id']}":
+            return self.bot
+        if path == "repos/example/project":
+            return self.repo
+        if path.endswith("/commits/stable"):
+            return {"sha": self.merge if self.pr["merged"] else self.base}
+        return super().api(path, method, data)
+
+
+class RepositoryMergeTests(unittest.TestCase):
+    def setUp(self):
+        self.api = CallerAPI()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.event = Path(directory.name) / "event"
+        self.output = Path(directory.name) / "output"
+        self.run_event = {"event": "pull_request", "conclusion": "success", "head_repository": {"id": 42},
+                          "head_sha": self.api.head, "head_branch": self.api.pr["head"]["ref"]}
+        self.env = dict(GITHUB_EVENT_NAME="workflow_run", GITHUB_EVENT_PATH=str(self.event),
+                        GITHUB_OUTPUT=str(self.output), GITHUB_REF="refs/heads/stable",
+                        GITHUB_REPOSITORY_ID="42", GITHUB_REPOSITORY="example/project",
+                        GITHUB_SHA=self.api.base, TRUSTED_BOT_ID="41898282", REQUIRED_CHECK="verify", DRY_RUN="false")
+
+    def invoke(self, expected=0):
+        self.event.write_text(json.dumps({"workflow_run": self.run_event}))
+        output = io.StringIO()
+        with patch.dict(os.environ, self.env, clear=True), redirect_stdout(output), patch.object(
+                merger, "GitHub", return_value=self.api):
+            self.assertEqual(merger.main(), expected, output.getvalue())
+        self.assertNotIn("example/project", output.getvalue())
+        return output.getvalue()
+
+    def assert_no_writes(self):
+        self.assertFalse(self.output.exists())
+        self.assertTrue(all(op[0] == "GET" for op in self.api.operations))
+
+    def test_successful_ci_merges_exact_head_and_reports_verified_sha(self):
+        self.assertIn("merge_verified", self.invoke())
+        self.assertTrue(self.api.assert_expected_merge)
+        self.assertEqual(self.output.read_text(), f"merged-sha={self.api.merge}\n")
+        self.assertEqual([op[0] for op in self.api.operations if op[0] != "GET"], ["PUT"])
+
+    def test_documented_caller_schedules_serialized_retries_after_pending_checks(self):
+        workflow = ROOT / ".github/workflows/automerge-repository.yml"
+        shared = json.loads(subprocess.check_output(["yq", "-o=json", ".", workflow]))
+        job = shared["jobs"]["sweep"]
+        self.assertEqual(job["concurrency"], {
+            "group": "renovate-repository-merge-${{ github.repository }}", "cancel-in-progress": False,
+        })
+        example = (ROOT / "README.md").read_text().split("#### Optional checked merges")[1]
+        caller = json.loads(subprocess.check_output(
+            ["yq", "-o=json", "."], input=example.split("```yaml")[1].split("```")[0].encode()))
+        self.assertTrue(caller["on"]["schedule"])
+        self.assertIn(workflow.name + "@", caller["jobs"]["merge"]["uses"])
+        self.assertIn("github.event_name == 'schedule'", job["if"])
+        self.assertEqual(shared["on"]["workflow_call"]["inputs"]["trusted-bot-id"]["default"], "41898282")
+        check = self.api.checks["check_runs"][0]
+        check.update(status="in_progress", conclusion=None)
+        self.assertIn("check_pending", self.invoke())
+        self.assert_no_writes()
+        self.env.update(GITHUB_EVENT_NAME="schedule")
+        check.update(status="completed", conclusion="success")
+        self.assertIn("merge_verified", self.invoke())
+
+    def test_preview_never_writes_even_for_stale_proposals(self):
+        self.env.update(DRY_RUN="true", GITHUB_EVENT_NAME="workflow_dispatch")
+        self.assertIn("would_merge", self.invoke())
+        self.api.behind = True
+        self.api.pr["base"]["sha"] = "9" * 40
+        self.assertIn("would_request_rebase", self.invoke())
+        self.assert_no_writes()
+
+    def test_stale_proposal_asks_renovate_once_without_rewriting(self):
+        self.api.behind = True
+        self.api.pr["base"]["sha"] = "9" * 40
+        self.invoke()
+        self.invoke()
+        self.assertEqual([op[0] for op in self.api.operations if op[0] != "GET"], ["POST"])
+        self.assertFalse(self.output.exists())
+
+    def test_other_heads_forks_invalid_triggers_and_nondefault_dispatch_cannot_merge(self):
+        self.run_event["head_sha"] = "9" * 40
+        self.invoke()
+        self.run_event["head_sha"] = self.api.head
+        self.run_event["head_repository"]["id"] = 100
+        self.invoke(1)
+        self.env.update(GITHUB_EVENT_NAME="pull_request_target")
+        self.invoke(1)
+        self.env.update(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/Stable")
+        self.invoke(1)
+        self.assert_no_writes()
+
+    def test_forged_identity_unverified_commit_and_missing_bot_labels_cannot_merge(self):
+        self.api.pr["head"]["repo"]["id"] = 99
+        self.assertIn("ignored_proposal", self.invoke())
+        self.api.pr["head"]["repo"]["id"] = 42
+        self.api.commits[0]["commit"]["verification"]["verified"] = False
+        self.assertIn("unverified_proposal", self.invoke())
+        self.api.commits[0]["commit"]["verification"]["verified"] = True
+        self.api.events.clear()
+        self.assertIn("missing_bot_labels", self.invoke())
+        self.assert_no_writes()
+
+    def test_required_check_and_late_hold(self):
+        self.env.update(REQUIRED_CHECK="different")
+        self.assertIn("required_check_missing", self.invoke())
+        self.env.update(REQUIRED_CHECK="verify")
+        self.api.pr_reads = 0
+        self.api.change_labels_at_boundary = True
+        self.assertIn("explicit_hold", self.invoke())
+        self.assert_no_writes()
+
+    def test_hold_capitalization_never_releases_a_proposal(self):
+        for label in ("Do-Not-Merge", "Contract-Failing", "Manual-Review"):
+            with self.subTest(label=label):
+                self.api = CallerAPI()
+                self.api.pr["labels"].append({"name": label})
+                expected = "approval_required" if label == "Manual-Review" else "explicit_hold"
+                self.assertIn(expected, self.invoke())
+                self.assert_no_writes()
+        self.api = CallerAPI()
+        self.api.events.append({"event": "labeled", "actor": self.api.bot, "label": {"name": "Migration-Required"}})
+        self.assertIn("approval_required", self.invoke())
+        self.assert_no_writes()
+
+    def test_review_label_removal_and_bot_review_cannot_release_hold(self):
+        self.api.events.append({"event": "labeled", "actor": self.api.bot, "label": {"name": "manual-review"}})
+        self.api.reviews = [{"user": self.api.bot, "commit_id": self.api.head, "state": "APPROVED"}]
+        self.assertIn("approval_required", self.invoke())
+        self.assert_no_writes()
+        self.api.reviews[0]["user"] = {"login": "owner", "type": "User"}
+        self.assertIn("merge_verified", self.invoke())
+
+    def test_app_writer_requires_matching_bot_user_and_signature(self):
+        self.api.bot.update(id=1234, login="project[bot]", node_id="BOT_1234", type="User")
+        self.env.update(TRUSTED_BOT_ID="1234")
+        self.invoke(1)
+        self.api.bot.update(type="Bot")
+        self.assertIn("untrusted_commit_identity", self.invoke())
+        self.assert_no_writes()
+        self.api.commits[0]["commit"]["author"].update(
+            name="project[bot]", email="1234+project[bot]@users.noreply.github.com")
+        self.assertIn("merge_verified", self.invoke())
+
+    def test_scheduled_sweep_merges_one_then_queues_two_newly_stale_heads(self):
+        self.env.update(GITHUB_EVENT_NAME="schedule")
+        proposals = [self.api, CallerAPI(), CallerAPI()]
+        for number, proposal in enumerate(proposals[1:], 2):
+            proposal.pr["number"] = number
+            proposal.head = proposal.pr["head"]["sha"] = str(number) * 40
+            proposal.commits[0]["sha"] = proposal.head
+            proposal.behind = True
+
+        def pages(path):
+            if "/pulls?" in path:
+                return [deepcopy(proposal.pr) for proposal in proposals]
+            return FakeGitHub.pages(proposals[int(path.split("/")[4]) - 1], path)
+
+        request = self.api.api
+
+        def route(path, method="GET", data=None):
+            for proposal in proposals[1:]:
+                number = proposal.pr["number"]
+                if path.endswith(f"/pulls/{number}"):
+                    return deepcopy(proposal.pr)
+                if path.endswith(f"/issues/{number}/labels") or path.endswith("..." + proposal.head):
+                    return proposal.api(path, method, data)
+            return request(path, method, data)
+
+        with patch.object(self.api, "api", side_effect=route), patch.object(self.api, "pages", side_effect=pages):
+            self.assertIn("merge_verified", self.invoke())
+        self.assertEqual(self.output.read_text(), f"merged-sha={self.api.merge}\n")
+        writes = [(method, data) for p in proposals for method, _, data in p.operations if method != "GET"]
+        self.assertEqual(writes, [("PUT", {"sha": self.api.head, "merge_method": "squash"}),
+                                  ("POST", {"labels": ["rebase"]}), ("POST", {"labels": ["rebase"]})])
+
+    def test_recovery_timeout_preserves_the_verified_build_target(self):
+        self.env.update(GITHUB_EVENT_NAME="schedule")
+        pages = self.api.pages
+        request = self.api.api
+
+        def list_proposals(path):
+            if "/pulls?" in path:
+                return [deepcopy(self.api.pr), dict(self.api.pr, number=2)]
+            return pages(path)
+
+        def timeout(path, method="GET", data=None):
+            if path.endswith("/pulls/2"):
+                raise TimeoutError
+            return request(path, method, data)
+
+        with patch.object(self.api, "api", side_effect=timeout), patch.object(self.api, "pages", side_effect=list_proposals):
+            self.assertIn("::warning::", self.invoke())
+        self.assertEqual(self.output.read_text(), f"merged-sha={self.api.merge}\n")
+
+    def test_new_default_branch_commit_defers_merge(self):
+        self.env.update(GITHUB_SHA="c" * 40)
+        self.assertIn("central_authority_advanced", self.invoke())
+        self.assert_no_writes()
+
+    def test_unexpected_squash_parent_fails_without_emitting_build_target(self):
+        request = self.api.api
+
+        def concurrent_update(path, method="GET", data=None):
+            response = request(path, method, data)
+            if path.endswith("/commits/" + self.api.merge):
+                response["parents"] = [{"sha": "9" * 40}]
+            return response
+
+        with patch.object(self.api, "api", side_effect=concurrent_update):
+            self.assertIn("merge_postcondition_unknown", self.invoke(1))
+        self.assertFalse(self.output.exists())
+
+    def test_workflow_edits_block_and_composite_actions_require_review(self):
+        self.api.files = [{"filename": ".github/workflows/test.yml"}]
+        self.assertIn("workflow_change", self.invoke())
+        self.api.files = [{"filename": ".github/actions/setup/action.yml"}]
+        self.assertIn("approval_required", self.invoke())
+        self.assert_no_writes()

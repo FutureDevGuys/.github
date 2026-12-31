@@ -1,0 +1,61 @@
+name: Merge checked dependency updates
+
+on:
+  workflow_call:
+    inputs:
+      required-check:
+        description: Exact GitHub Actions check name that must pass on the PR head
+        required: true
+        type: string
+      trusted-bot-id:
+        description: GitHub user ID of the one trusted writer bot (defaults to GitHub Actions)
+        type: string
+        default: '41898282'
+      dry-run:
+        description: Evaluate without merging or requesting a rebase
+        type: boolean
+        default: false
+    outputs:
+      merged-sha:
+        description: Verified squash commit, empty when nothing merged
+        value: ${{ jobs.sweep.outputs.merged-sha }}
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  checks: read
+  statuses: read
+
+jobs:
+  sweep:
+    concurrency:
+      group: renovate-repository-merge-${{ github.repository }}
+      cancel-in-progress: false
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.id == github.event.repository.id &&
+       startsWith(github.event.workflow_run.head_branch, 'renovate/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      merged-sha: ${{ steps.merge.outputs.merged-sha }}
+    steps:
+      - name: Check out only the reviewed shared implementation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: FutureDevGuys/.github
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha || 'refs/invalid/missing-sha' }}
+          persist-credentials: false
+
+      - name: Verify the caller and merge at most one current head
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRUSTED_BOT_ID: ${{ inputs.trusted-bot-id }}
+          REQUIRED_CHECK: ${{ inputs.required-check }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: python3 .github/scripts/automerge_repository.py

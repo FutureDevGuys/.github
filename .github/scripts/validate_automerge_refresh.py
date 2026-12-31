@@ -229,7 +229,9 @@ def evaluate_refresh_candidate(
                 base_sha=current_base_sha,
             )
         if (
-            git_committer.get("name") == identity.get("refresh_committer_name")
+            # GitHub is the original committer of signed Actions proposals.
+            not identity.get("web_flow")
+            and git_committer.get("name") == identity.get("refresh_committer_name")
             and git_committer.get("email") == identity.get("refresh_committer_email")
         ):
             used_refresh_committer = True
