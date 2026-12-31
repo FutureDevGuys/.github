@@ -1,0 +1,44 @@
+name: Propose dependency updates
+
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  statuses: write
+  checks: read
+
+concurrency:
+  group: renovate-repository-pr-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the shared policy at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: FutureDevGuys/.github
+          # actionlint 1.7.12 predates job.workflow_sha. Never default to a branch.
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha || 'refs/invalid/missing-sha' }}
+          persist-credentials: false
+
+      - name: Require the default branch on manual runs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+
+      - name: Propose updates for the caller
+        shell: bash
+        env:
+          RENOVATE_TOKEN: ${{ github.token }}
+          RENOVATE_DRY_RUN: 'off'
+          USE_ACTIONS_TOKEN: 'true'
+        run: python3 .github/scripts/renovate_repository.py

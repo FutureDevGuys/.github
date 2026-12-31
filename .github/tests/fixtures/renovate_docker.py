@@ -13,8 +13,11 @@ print("private diagnostic", file=sys.stderr)
 print(json.dumps({"repository": repo, "msg": "Package lookup failures", "warnings": ["private package"]}))
 print(json.dumps({"repository": repo, "msg": "Dependency extraction complete",
                   "stats": {"total": {"depCount": 8, "fileCount": 3}}}))
-print(json.dumps({"repository": repo, "msg": "DRY-RUN: Would create PR: sensitive title"}))
+message = "DRY-RUN: Would create PR: sensitive title" if "RENOVATE_DRY_RUN" in sys.argv else "PR created"
+if os.environ["FAIL"] == "pr":
+    message = "Pull request creation error"
+print(json.dumps({"repository": repo, "msg": message}))
 print(json.dumps({"repository": repo, "msg": "Repository finished", "result": "done"}))
-if os.environ["FAIL"]:
+if os.environ["FAIL"] == "yes":
     print("bad credentials, private diagnostic", file=sys.stderr)
     sys.exit(1)

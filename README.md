@@ -16,6 +16,35 @@ The sweep refreshes or requests a signed rebuild of a trusted manually held PR b
 
 ### Running Renovate outside FutureDevGuys
 
+#### Automatic PRs without a stored token
+
+For an external GitHub.com repository, save the following as `.github/workflows/dependencies.yml` on the default branch. Enable Issues for the dashboard and **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** if allowed by your organization. This setting applies to the repository. The shared job only proposes updates. No local Renovate config, inherited secrets or bot account is needed.
+
+```yaml
+name: Dependency updates
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 6 * * 1'
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  statuses: write
+  checks: read
+jobs:
+  renovate:
+    uses: FutureDevGuys/.github/.github/workflows/renovate-repository-pr.yml@main
+```
+
+Use `@main` only if you trust future changes to this repository with those write permissions. For review before upgrades, replace `main` with a reviewed full commit SHA and maintain that pin yourself. Each call uses the policy and image pin from the same revision. Keep one writer per repository. FutureDevGuys repositories use the [organization marker](#dependency-automation-marker) instead.
+
+Choose **Actions → Dependency updates → Run workflow** on the default branch to check now. Look for the dependency count, lookup warnings and number of new PRs in the job log. The weekly example limits runner time. Use a daily schedule for larger backlogs because the shared default limits creation to three PRs per hour. The job reads checks and publishes release-age statuses. [GitHub charges the caller](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#how-reusable-workflows-use-runners) when applicable. Only schedule and manual dispatch on the default branch run this job.
+
+The temporary token cannot update `.github/workflows/`, so the runner excludes those files by default. [GitHub requires approval for resulting PR workflow runs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow). Use the bot option below for unattended CI or workflow edits. Keep checks and merge decisions in the caller. The shared labels alone never merge a PR.
+
+#### Read-only preview or dedicated bot
+
 On GitHub.com, call [Renovate one repository](.github/workflows/renovate-repository.yml) from the repository you want to update. Replace `FULL_COMMIT_SHA` with a reviewed 40-character commit of this repository. That revision supplies the runner, image digest and shared preset. FutureDevGuys repositories continue to use the organization marker.
 
 ```yaml
@@ -31,7 +60,7 @@ jobs:
     uses: FutureDevGuys/.github/.github/workflows/renovate-repository.yml@FULL_COMMIT_SHA
 ```
 
-The default preview uses the caller's read-only GitHub token and reports aggregate counts. For PRs, add `with: {dry-run: false}` and map `secrets: {RENOVATE_TOKEN: "${{ secrets.RENOVATE_TOKEN }}"}` on the calling job. Use [a bot credential scoped to that repository](https://docs.renovatebot.com/modules/platform/github/) with workflow access if updating Actions. Use trusted triggers on the default branch and only one writer per repository. Never pass inherited secrets.
+The default preview uses the caller's read-only GitHub token and reports aggregate counts. For PRs with a dedicated bot, add `with: {dry-run: false}` and map `secrets: {RENOVATE_TOKEN: "${{ secrets.RENOVATE_TOKEN }}"}` on the calling job. Use [a bot credential scoped to that repository](https://docs.renovatebot.com/modules/platform/github/) with workflow access if updating Actions. Use trusted triggers on the default branch and only one writer per repository. Never pass inherited secrets.
 
 The caller controls scheduling. There is no organization inventory scan, shared cache, signing key, post-upgrade hook allowance or merge sweep. The labels in the preset still apply. Test locally with Python 3 and Mike Farah's yq v4 using `python3 -m unittest discover -s .github/tests`.
 

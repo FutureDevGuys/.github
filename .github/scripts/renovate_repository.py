@@ -26,6 +26,17 @@ def main() -> int:
         requireConfig="optional",
         force={"automerge": False, "platformAutomerge": False},
     )
+    if os.environ.get("USE_ACTIONS_TOKEN") == "true":
+        # Follow branch protection without rebasing every PR on each base change.
+        config["rebaseWhen"] = "auto"
+        # GITHUB_TOKEN cannot push workflow edits. Keep local ignorePaths intact.
+        config["packageRules"].append({
+            "matchFileNames": [".github/workflows/**"], "enabled": False,
+        })
+    # Renovate 44 can report "done" after a PR creation failure at debug level.
+    config.setdefault("logLevelRemap", []).append({
+        "matchMessage": "Pull request creation error", "newLogLevel": "warn",
+    })
     command = [
         "docker", "run", "--rm", "--init", "--env", "RENOVATE_TOKEN",
         "--env", "RENOVATE_CONFIG", "--env", "LOG_FORMAT=json",
@@ -37,6 +48,8 @@ def main() -> int:
         raise SystemExit("Invalid dry-run mode")
     command.append(validated_image(image))
     proposed = 0
+    created = 0
+    refused = 0
     completed = False
     failure = "execution_failure"
     with subprocess.Popen(
@@ -59,12 +72,20 @@ def main() -> int:
                 print(f"Scanned {int(totals['depCount'])} dependencies in {int(totals['fileCount'])} files.")
             if str(event.get("msg")).startswith("DRY-RUN: Would create PR:"):
                 proposed += 1
+            if event.get("msg") == "Pull request creation error":
+                refused += 1
+            if event.get("msg") == "PR created":
+                created += 1
             if event.get("msg") == "Repository finished":
                 completed = event.get("result") == "done"
+    if refused:
+        raise SystemExit(f"Failed to create {refused} PR(s). Check bot permissions and Actions PR settings.")
     if process.returncode or not completed:
         raise SystemExit(f"Renovate did not complete for the caller ({failure}).")
     if mode == "full":
         print(f"Dry run would create {proposed} pull requests.")
+    else:
+        print(f"Created {created} pull requests.")
     return 0
 
 

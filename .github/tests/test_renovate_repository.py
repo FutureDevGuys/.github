@@ -19,13 +19,14 @@ class RepositoryWorkflow(unittest.TestCase):
         (self.root / "docker").symlink_to(ROOT / ".github/tests/fixtures/renovate_docker.py")
         self.capture = self.root / "command.json"
 
-    def invoke(self, mode="full", token="fixture", reported=CALLER, fail=""):
-        step = self.workflow["jobs"]["renovate"]["steps"][-1]
+    def invoke(self, mode="full", token="fixture", reported=CALLER, fail="", workflow=None):
+        step = (workflow or self.workflow)["jobs"]["renovate"]["steps"][-1]
         return subprocess.run(
             ["bash", "-ec", step["run"]], cwd=ROOT, text=True, capture_output=True,
             env={"PATH": f"{self.root}:{os.environ['PATH']}", "CAPTURE": str(self.capture),
                  "GITHUB_REPOSITORY": CALLER, "REPORTED_REPO": reported, "FAIL": fail,
-                 "RENOVATE_DRY_RUN": mode, "RENOVATE_TOKEN": token},
+                 "RENOVATE_DRY_RUN": mode, "RENOVATE_TOKEN": token,
+                 "USE_ACTIONS_TOKEN": step["env"].get("USE_ACTIONS_TOKEN", "")},
         )
 
     def test_default_preview_runs_pinned_policy_only_for_caller(self):
@@ -65,6 +66,46 @@ class RepositoryWorkflow(unittest.TestCase):
         self.assertFalse(self.capture.exists())
         self.assertEqual(self.invoke(mode="off").returncode, 0)
         self.assertNotIn("RENOVATE_DRY_RUN", json.loads(self.capture.read_text())["args"])
+
+    def test_temporary_token_caller_uses_same_runner_without_workflow_updates(self):
+        workflow = json.loads(subprocess.check_output([
+            "yq", "-o=json", ".", WORKFLOW.with_name("renovate-repository-pr.yml"),
+        ]))
+        self.assertEqual(workflow["on"], {"workflow_call": None})
+        self.assertEqual(workflow["permissions"], {
+            "contents": "write", "issues": "write", "pull-requests": "write",
+            "statuses": "write", "checks": "read",
+        })
+        job = workflow["jobs"]["renovate"]
+        self.assertTrue(job["if"].startswith("github.event_name == 'schedule' ||"))
+        guard = job["steps"][1]
+        self.assertIn("github.event.repository.default_branch", guard["env"]["DEFAULT_BRANCH"])
+        for ref in ("refs/heads/trunk", "refs/heads/Trunk", "refs/tags/trunk"):
+            check = subprocess.run(["bash", "-ec", guard["run"]],
+                                   env={"GITHUB_REF": ref, "DEFAULT_BRANCH": "trunk"})
+            self.assertEqual(check.returncode == 0, ref == "refs/heads/trunk")
+        self.assertNotIn("pull_request", job["if"])
+        self.assertEqual(job["steps"][0], self.workflow["jobs"]["renovate"]["steps"][0])
+        env = job["steps"][-1]["env"]
+        self.assertEqual(env["RENOVATE_TOKEN"], "${{ github.token }}")
+        result = self.invoke(mode=env["RENOVATE_DRY_RUN"], workflow=workflow)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Created 1", result.stdout)
+        command = json.loads(self.capture.read_text())
+        self.assertNotIn("RENOVATE_DRY_RUN", command["args"])
+        config = command["config"]
+        self.assertEqual(config["repositories"], [CALLER])
+        self.assertFalse(config["force"]["automerge"])
+        self.assertEqual(config["rebaseWhen"], "auto")
+        self.assertIn({"matchMessage": "Pull request creation error", "newLogLevel": "warn"},
+                      config["logLevelRemap"])
+        refusal = self.invoke(mode="off", fail="pr", workflow=workflow)
+        self.assertNotEqual(refusal.returncode, 0)
+        self.assertIn("Actions PR settings", refusal.stderr)
+        self.assertNotIn("private", refusal.stdout + refusal.stderr)
+        self.assertEqual(config["packageRules"][-1], {
+            "matchFileNames": [".github/workflows/**"], "enabled": False,
+        })
 
     def test_success_for_another_repository_does_not_count(self):
         self.assertNotEqual(self.invoke(reported="other/app").returncode, 0)
