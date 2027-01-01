@@ -106,6 +106,40 @@ class RepositoryMergeTests(unittest.TestCase):
         check.update(status="completed", conclusion="success")
         self.assertIn("merge_verified", self.invoke())
 
+    def test_documented_mend_route_accepts_only_the_selected_app(self):
+        docs = (ROOT / "README.md").read_text()
+        config = json.loads(docs.split("#### Hosted Renovate on Mend")[1].split("```json")[1].split("```")[0])
+        self.assertEqual(config["extends"], ["github>FutureDevGuys/.github:mend"])
+        hosted = json.loads((ROOT / "mend.json").read_text())
+        self.assertEqual(hosted["extends"], ["github>FutureDevGuys/.github:renovate-config"])
+        self.assertFalse(hosted["automerge"])
+        self.assertEqual(hosted["rebaseWhen"], "auto")
+        self.assertTrue({"prConcurrentLimit", "branchConcurrentLimit"}.isdisjoint(hosted))
+        example = docs.split("#### Optional checked merges")[1].split("```yaml")[1].split("```")[0]
+        job = json.loads(subprocess.check_output(["yq", "-o=json", "."], input=example.encode()))["jobs"]["merge"]
+        self.assertEqual(job["permissions"]["statuses"], "read")
+        inputs = job["with"]
+        self.assertEqual(inputs["trusted-bot-id"], "29139614")
+        self.env.update(TRUSTED_BOT_ID=inputs["trusted-bot-id"], REQUIRED_CHECK=inputs["required-check"],
+                        DRY_RUN=json.dumps(inputs["dry-run"]))
+        # GitHub's web-flow signed App commit format. Preserve the original
+        # Actions proposal to check the previous writer is not trusted too.
+        bot = dict(self.api.bot, login="renovate[bot]", id=29139614, node_id="MDM6Qm90MjkxMzk2MTQ=")
+        self.api.bot = bot
+        self.assertIn("ignored_proposal", self.invoke())
+        self.api.pr["user"] = bot
+        self.api.commits[0]["author"] = bot
+        self.api.commits[0]["commit"]["author"].update(
+            name=bot["login"], email="29139614+renovate[bot]@users.noreply.github.com")
+        self.assertIn("missing_bot_labels", self.invoke())
+        for event in self.api.events:
+            event["actor"] = bot
+        self.assertIn("would_merge", self.invoke())
+        self.assert_no_writes()
+        self.env.update(DRY_RUN="false")
+        self.assertIn("merge_verified", self.invoke())
+        self.assertEqual(self.output.read_text(), f"merged-sha={self.api.merge}\n")
+
     def test_preview_never_writes_even_for_stale_proposals(self):
         self.env.update(DRY_RUN="true", GITHUB_EVENT_NAME="workflow_dispatch")
         self.assertIn("would_merge", self.invoke())

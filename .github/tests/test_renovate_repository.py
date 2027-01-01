@@ -71,13 +71,27 @@ class RepositoryWorkflow(unittest.TestCase):
         workflow = json.loads(subprocess.check_output([
             "yq", "-o=json", ".", WORKFLOW.with_name("renovate-repository-pr.yml"),
         ]))
-        self.assertEqual(workflow["on"], {"workflow_call": None})
+        self.assertEqual(list(workflow["on"]), ["workflow_call"])
+        call = workflow["on"]["workflow_call"]
+        self.assertEqual(call["inputs"]["required-check"]["default"], "")
+        self.assertIs(call["inputs"]["dry-run"]["default"], False)
+        self.assertEqual(call["outputs"]["merged-sha"]["value"], "${{ jobs.merge.outputs.merged-sha }}")
+        merge = workflow["jobs"]["merge"]
+        self.assertEqual(merge["if"], "inputs.required-check != ''")
+        self.assertEqual(merge["uses"], "./.github/workflows/automerge-repository.yml")
+        self.assertEqual(merge["with"], {
+            "required-check": "${{ inputs.required-check }}", "dry-run": "${{ inputs.dry-run }}",
+        })
+        self.assertEqual(merge["permissions"]["statuses"], "read")
         self.assertEqual(workflow["permissions"], {
             "contents": "write", "issues": "write", "pull-requests": "write",
             "statuses": "write", "checks": "read",
         })
         job = workflow["jobs"]["renovate"]
-        self.assertTrue(job["if"].startswith("github.event_name == 'schedule' ||"))
+        self.assertEqual(job["needs"], "merge")
+        self.assertIn("!cancelled()", job["if"])
+        self.assertNotIn("needs.merge.result", job["if"])
+        self.assertIn("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", job["if"])
         guard = job["steps"][1]
         self.assertIn("github.event.repository.default_branch", guard["env"]["DEFAULT_BRANCH"])
         for ref in ("refs/heads/trunk", "refs/heads/Trunk", "refs/tags/trunk"):
@@ -88,7 +102,11 @@ class RepositoryWorkflow(unittest.TestCase):
         self.assertEqual(job["steps"][0], self.workflow["jobs"]["renovate"]["steps"][0])
         env = job["steps"][-1]["env"]
         self.assertEqual(env["RENOVATE_TOKEN"], "${{ github.token }}")
-        result = self.invoke(mode=env["RENOVATE_DRY_RUN"], workflow=workflow)
+        self.assertEqual(env["RENOVATE_DRY_RUN"], "${{ inputs.dry-run && 'full' || 'off' }}")
+        preview = self.invoke(workflow=workflow)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("Dry run would create 1", preview.stdout)
+        result = self.invoke(mode="off", workflow=workflow)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Created 1", result.stdout)
         command = json.loads(self.capture.read_text())

@@ -12,13 +12,31 @@ Minor, patch, pin, digest, lockfile-maintenance and rollback updates are automat
 
 For existing manually held PRs, an approved review from a maintainer must target the current head. A maintainer who is also the PR author can instead add a label named `merge:<full-head-SHA>`, for example `merge:0123456789abcdef0123456789abcdef01234567`. The sweep verifies the labeling actor's write access and the exact current head. `do-not-merge`, failing contracts, failing/pending checks, and GitHub branch protection remain effective. A newer commit invalidates an earlier head-specific approval.
 
+The shared policy batches routine npm `devDependencies` and Composer `require-dev` patch updates by package manager across the repository. This keeps a shared dependency together across workspace manifests. Updates with extra labels such as `manual-review` get a separate package branch. Existing groups take precedence. Major, runtime and replacement updates stay outside these batches. Override grouping with a later package rule if needed.
+
 The sweep refreshes or requests a signed rebuild of a trusted manually held PR before waiting for approval, so the reviewer receives a current merge candidate. Repositories that need extra approval must configure `addLabels: ["manual-review"]` in the relevant package rule. That merge-time rule protects both existing and future PRs. Native dashboard approval only controls PR creation and must not be confused with merge authorization. Renovate preserves labels edited by another account, so an initial migration may also require reconciling old missing classification labels once.
 
 ### Running Renovate outside FutureDevGuys
 
+Use exactly one writer. For unattended PRs and fewer billed scans on private repositories, choose Mend. If you prefer to keep the scan on GitHub, use the one-file Actions setup. FutureDevGuys repositories keep the [organization marker](#dependency-automation-marker).
+
+#### Hosted Renovate on Mend
+
+Install the [Renovate GitHub App](https://github.com/apps/renovate) only on the repositories Mend may read and update. Before switching, disable other Renovate writers. Finish or close their open proposals and remove obsolete bot branches after checking for unique work. Edit `renovate.json` in the onboarding PR to contain the following, then merge it. For an existing config, add the preset to `extends` and keep your project rules.
+
+```json
+{
+  "extends": ["github>FutureDevGuys/.github:mend"]
+}
+```
+
+This is enough for proposals. [The hosted preset](mend.json) follows the [shared policy](renovate-config.json) on its default branch and lets Renovate rebase according to branch protection, conflicts and explicit requests. The shared hourly limit controls new PRs while held majors leave room for routine updates. Keep the default `renovate/` branch prefix, labels and disabled native automerge when using the [optional checked merger](#optional-checked-merges-for-external-repositories). Review local presets for conflicting automerge rules. No scanning workflow, personal token or shared runner secret is needed.
+
+[Mend Community Cloud](https://docs.mend.io/renovate/latest/mend-renovate-cloud) runs the scan within its own scheduling and resource limits. [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) still applies to your CI, merge jobs and builds. Repositories that depend on self-hosted post-upgrade commands need a compatible writer.
+
 #### Automatic PRs without a stored token
 
-For an external GitHub.com repository, save the following as `.github/workflows/dependencies.yml` on the default branch. Enable Issues for the dashboard and **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** if allowed by your organization. This setting applies to the repository. The shared job only proposes updates. No local Renovate config, inherited secrets or bot account is needed.
+Save this file as `.github/workflows/dependencies.yml` on the default branch. Enable Issues for the dashboard and **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** if your organization allows it. No local Renovate config or custom bot is required.
 
 ```yaml
 name: Dependency updates
@@ -37,11 +55,19 @@ jobs:
     uses: FutureDevGuys/.github/.github/workflows/renovate-repository-pr.yml@main
 ```
 
-Use `@main` only if you trust future changes to this repository with those write permissions. For review before upgrades, replace `main` with a reviewed full commit SHA and maintain that pin yourself. Each call uses the policy and image pin from the same revision. Keep one writer per repository. FutureDevGuys repositories use the [organization marker](#dependency-automation-marker) instead.
+The default only proposes updates. For checked merges in the same file, add the following under `uses` at the same indentation. Replace `verify` with the exact GitHub Actions check name. Run manually on the default branch first. Remove `dry-run: true` to enable writes for both jobs. See [merge requirements](#optional-checked-merges-for-external-repositories) before enabling this option.
 
-Choose **Actions → Dependency updates → Run workflow** on the default branch to check now. Look for the dependency count, lookup warnings and number of new PRs in the job log. The weekly example limits runner time. Use a daily schedule for larger backlogs because the shared default limits creation to three PRs per hour. The job reads checks and publishes release-age statuses. [GitHub charges the caller](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#how-reusable-workflows-use-runners) when applicable. Only schedule and manual dispatch on the default branch run this job.
+```yaml
+    with:
+      required-check: verify
+      dry-run: true
+```
 
-The temporary token cannot update `.github/workflows/`, so the runner excludes those files by default. [GitHub requires approval for resulting PR workflow runs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow). Use the bot option below for unattended CI or workflow edits. Keep checks and merge decisions in the caller. The shared labels alone never merge a PR.
+With a check configured, each scheduled or manual run considers existing PRs first. Renovate then picks up rebase requests and proposes new updates. A failed merge check leaves the run red but still allows the proposal scan. The job exposes `merged-sha` for a verified merge. You can also add a `workflow_run` trigger as in the merger example below to evaluate successful PR checks without starting another scan. Keep the schedule even with that trigger. Completion events can be missed after manual CI approval. Use a daily schedule for active projects and a weekly schedule for quieter ones.
+
+Use `@main` only if you trust future changes to this repository with those write permissions. To review upgrades first, pin the workflow to a full commit SHA. The Actions writer loads the policy and image pin at that revision. [GitHub charges the caller](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#how-reusable-workflows-use-runners) when applicable.
+
+[GitHub requires a maintainer to start PR checks](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow) for proposals from the built-in token. This writer excludes `.github/workflows/` because it cannot push workflow edits. Choose Mend for unattended PR checks or workflow update proposals.
 
 #### Read-only preview or dedicated bot
 
@@ -62,15 +88,13 @@ jobs:
 
 The default preview uses the caller's read-only GitHub token and reports aggregate counts. For PRs with a dedicated bot, add `with: {dry-run: false}` and map `secrets: {RENOVATE_TOKEN: "${{ secrets.RENOVATE_TOKEN }}"}` on the calling job. Use [a bot credential scoped to that repository](https://docs.renovatebot.com/modules/platform/github/) with workflow access if updating Actions. Use trusted triggers on the default branch and only one writer per repository. Never pass inherited secrets.
 
-The caller controls scheduling. There is no organization inventory scan, shared cache, signing key, post-upgrade hook allowance or merge sweep. The labels in the preset still apply. Test locally with Python 3 and Mike Farah's yq v4 using `python3 -m unittest discover -s .github/tests`.
+The caller controls scheduling. There is no organization inventory scan, shared cache, signing key, post-upgrade hook allowance or merge sweep. The labels in the preset still apply. Test locally with Python 3 and Mike Farah's yq v4 using `python3 -m unittest discover -s .github/tests`. With the Renovate CLI version pinned in [the runner](.github/workflows/renovate.yml) on PATH, run `python3 .github/tests/verify_renovate_preset.py` for a real lookup against npm and Packagist in a temporary directory.
 
 #### Optional checked merges for external repositories
 
-Use [the caller-only merger](.github/workflows/automerge-repository.yml) alongside the temporary-token writer when you want routine updates merged after CI. The writer alone never merges. This option trusts the calling repository's write-capable workflows, which share the GitHub Actions bot identity. A verified bot signature does not uniquely identify the workflow. Restrict write access to trusted workflows and require up-to-date branches with required status checks. Merge jobs run one at a time per repository, but the GitHub merge API binds only the head SHA. Strict branch protection covers concurrent writes outside this job. The built-in token still needs a maintainer to start PR checks after each update.
+For Mend, save this example as `.github/workflows/merge-dependencies.yml`. It trusts the Renovate App's bot user ID, verified with `gh api 'users/renovate[bot]' --jq .id`. A different GitHub App needs its own independently verified bot user ID. Human accounts and PAT writers are ineligible. The merger uses the caller's temporary token and runs no dependency scan.
 
-For unattended PR checks, install the hosted Renovate App and extend `github>FutureDevGuys/.github:renovate-config` in your Renovate config. Use it as your only writer. A separately operated GitHub App writer using [the same preset](renovate-config.json) also works if it meets the identity requirements. The shared writer does not mint App installation tokens. Set `trusted-bot-id` under `with` to the numeric **bot user ID** as a quoted string. Verify it independently using the trusted app's account with `gh api 'users/APP-SLUG[bot]' --jq .id`. The app must make GitHub-signed commits with its bot identity and apply the preset labels. The merger still uses only the caller's temporary token. A human account or PAT writer is ineligible.
-
-Save this separate example in `.github/workflows/merge-dependencies.yml`. Set `Check` to the name of your pull request workflow and `verify` to the exact successful check name it produces. Use a reviewed full SHA instead of `main` to pin the implementation. Set `dry-run: true` under `with` for an initial evaluation. Remove it to enable writes.
+Set `Check` to your PR workflow name and `verify` to the exact successful check name it produces. Use a reviewed full SHA to pin the merger. Run manually on the default branch and check the results before removing `dry-run: true`. If you use the Actions writer, prefer the one-file option above. For an existing separate Actions merger omit `trusted-bot-id` to retain the Actions identity. Never enable two merge workflows.
 
 ```yaml
 name: Merge dependency updates
@@ -93,11 +117,15 @@ jobs:
     uses: FutureDevGuys/.github/.github/workflows/automerge-repository.yml@main
     with:
       required-check: verify
+      trusted-bot-id: '29139614' # renovate[bot]
+      dry-run: true
 ```
 
-A successful CI event evaluates only its own head. Manual dispatch or a schedule on the default branch evaluates open proposals and can merge at most one per run. The weekly retry catches late checks, later approvals and superseded pending jobs. Each merge makes other branches stale. For active projects run both writer and retry daily to avoid waiting a week for each rebase. Schedule it ahead of your writer so rebase requests can be picked up on the next pass. The job checks out only shared code. It never runs the proposed code, downloads PR artifacts or inherits secrets. The PR must be a same-repository `renovate/` branch with one verified commit from the selected bot and bot-applied `renovate` and `automerge-candidate` labels. Workflow edits require separate handling. Changes under `.github/` and past or current review holds need a maintainer approval on the current head. Removing a review label does not authorize a merge. Explicit holds still win.
+Restrict write access to trusted workflows. The Actions bot identity is shared by workflows with write access. Merge jobs run one at a time per repository. Require up-to-date branches with required checks where available because GitHub's merge API binds only the PR head. Strict branch protection also covers concurrent changes by other writers.
 
-Approve pending CI runs in GitHub when necessary. Once CI passes, check the merge job's aggregate reasons. For `approval_required`, review that exact revision and run **Merge dependency updates** manually after approval. A stale branch gets a `rebase` request for the next Renovate pass. Recheck the new head. All observed checks and statuses must succeed, including unrelated jobs. Skipped, neutral, pending or failed jobs block merging. The named check must appear exactly once. Avoid duplicate push and PR checks on the same branch and approve the original CI run. The current limit is 100 check runs and 100 statuses per head. Enable squash merging in the caller. GitHub's native auto-merge setting is optional.
+A successful CI event evaluates only its own head. Manual dispatch or a schedule on the default branch evaluates open proposals and can merge at most one per run. The weekly retry catches late checks, later approvals and superseded pending jobs. Each merge makes other branches stale. For active projects schedule the retry daily. Mend controls its own scan cadence. The job checks out only shared code. It never runs the proposed code, downloads PR artifacts or inherits secrets. The PR must be a same-repository `renovate/` branch with one verified commit from the selected bot and bot-applied `renovate` and `automerge-candidate` labels. Workflow edits require separate handling. Changes under `.github/` and past or current review holds need a maintainer approval on the current head. Removing a review label does not authorize a merge. Explicit holds still win.
+
+Once CI passes, check the merge job’s aggregate reasons. For `ignored_proposal`, check the bot identity, labels and draft status. For `approval_required`, review that exact revision and run **Merge dependency updates** manually after approval. A stale branch gets a `rebase` request for the next Renovate pass. Recheck the new head. All observed checks and statuses must succeed, including unrelated jobs. Skipped, neutral, pending or failed jobs block merging. The named check must appear exactly once. Avoid duplicate push and PR checks on the same branch and approve the original CI run. The current limit is 100 check runs and 100 statuses per head. Enable squash merging in the caller. GitHub's native auto-merge setting is optional.
 
 The job returns `merged-sha` only after verifying the squash commit and its parent. A merge using the temporary token ordinarily does not trigger push workflows. If your project needs a post-merge build, use a separate caller job that checks this output against the current default branch before dispatch. Keep project-specific build and release permissions out of the merger. If post-merge verification fails, check the merged PR and its squash parent before manually starting any missing build. A later sweep only sees open PRs.
 

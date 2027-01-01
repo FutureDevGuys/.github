@@ -1,0 +1,7 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Hosted Renovate with the shared policy and on-demand rebases.",
+  "extends": ["github>FutureDevGuys/.github:renovate-config"],
+  "automerge": false,
+  "rebaseWhen": "auto"
+}

@@ -12,7 +12,7 @@ other custom workflows SHALL be `workflow_dispatch`-only or
 
 ## Dependency automation adoption
 
-Check the caller's owner and existing Renovate writers first. For FutureDevGuys, render the exact marker described below. For other GitHub.com repositories, follow [external adoption](README.md#running-renovate-outside-futuredevguys). Prefer the single caller with the temporary token for ordinary PRs. Use the read-only preview for discovery or the scoped bot option for workflow edits or unattended PR checks. Verify the run on the caller's default branch. Keep repository-specific policy in the caller. When an external owner opts into checked merges, bind `automerge-repository.yml` to their actual CI check and verify a dry run first. Keep the organization inventory and automation credentials out of external jobs.
+Check the caller's owner and existing Renovate writers first. For FutureDevGuys, render the exact marker described below. For other GitHub.com repositories, follow [external adoption](README.md#running-renovate-outside-futuredevguys). Keep one writer. For hosted Renovate use the Mend preset. For Actions proposals use the single caller and supply the exact CI check only when the owner opts into merging. Keep a scheduled retry and verify a dry run on the default branch. Preserve project-specific policy in the caller and keep the organization inventory and automation credentials out of external jobs.
 
 An active repository opts in through the byte-exact
 `.github/workflows/dependency-automation.yml` contract rendered and validated by

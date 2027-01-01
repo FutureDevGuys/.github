@@ -8,7 +8,7 @@ The [repository README](../README.md#renovate) owns the shared dependency-automa
 
 ### Renovate for external callers
 
-Repositories outside FutureDevGuys can [preview or propose updates for one repository](../README.md#running-renovate-outside-futuredevguys) through `renovate-repository-pr.yml` for temporary-token PRs or `renovate-repository.yml` for preview and dedicated bots. Neither caller enrolls the repository in organization automation. For temporary-token or GitHub App PRs, [opt into checked merges](../README.md#optional-checked-merges-for-external-repositories) separately with `automerge-repository.yml`.
+[External adoption](../README.md#running-renovate-outside-futuredevguys) covers the Mend-hosted preset, the single-file Actions writer with optional checked merges, and read-only preview. [The standalone merger](../README.md#optional-checked-merges-for-external-repositories) supports Mend and existing split callers. None enrolls the caller in organization automation.
 
 ### Optional Docker image compatibility
 

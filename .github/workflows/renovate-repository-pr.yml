@@ -2,6 +2,19 @@ name: Propose dependency updates
 
 on:
   workflow_call:
+    inputs:
+      required-check:
+        description: Opt into checked merges with this exact GitHub Actions check name
+        type: string
+        default: ''
+      dry-run:
+        description: Preview the sweep and proposals without writing
+        type: boolean
+        default: false
+    outputs:
+      merged-sha:
+        description: Verified squash commit, empty when nothing merged
+        value: ${{ jobs.merge.outputs.merged-sha }}
 
 permissions:
   contents: write
@@ -10,14 +23,28 @@ permissions:
   statuses: write
   checks: read
 
-concurrency:
-  group: renovate-repository-pr-${{ github.repository }}
-  cancel-in-progress: false
-
 jobs:
+  merge:
+    if: inputs.required-check != ''
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    uses: ./.github/workflows/automerge-repository.yml
+    with:
+      required-check: ${{ inputs.required-check }}
+      dry-run: ${{ inputs.dry-run }}
+
   renovate:
+    needs: merge
     if: >-
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      !cancelled() &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    concurrency:
+      group: renovate-repository-pr-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -39,6 +66,6 @@ jobs:
         shell: bash
         env:
           RENOVATE_TOKEN: ${{ github.token }}
-          RENOVATE_DRY_RUN: 'off'
+          RENOVATE_DRY_RUN: ${{ inputs.dry-run && 'full' || 'off' }}
           USE_ACTIONS_TOKEN: 'true'
         run: python3 .github/scripts/renovate_repository.py

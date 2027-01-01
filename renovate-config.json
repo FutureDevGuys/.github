@@ -132,6 +132,24 @@
       ]
     },
     {
+      "description": "Batch routine development patches across a workspace and isolate packages with custom labels.",
+      "matchManagers": [
+        "npm",
+        "composer"
+      ],
+      "matchDepTypes": [
+        "devDependencies",
+        "require-dev"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "matchJsonata": [
+        "$not($exists(groupName)) or groupName = null"
+      ],
+      "groupName": "{{{manager}}} development patches{{#unless (and (equals (toJSON (distinct labels)) '[\"renovate\"]') (equals (toJSON (distinct addLabels)) '[\"automerge-candidate\"]'))}} for {{{depName}}}{{/unless}}"
+    },
+    {
       "description": "Group GitHub Actions patch updates together when their risk class matches.",
       "matchManagers": [
         "github-actions"
