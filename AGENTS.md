@@ -39,8 +39,7 @@ central-authority, and merge-postcondition gates. Major upgrades and replacement
 
 Use a run ID for automatic recovery and validate decrypted targets against fresh inventory. Never supply private repository names through public workflow inputs or put them in logs. Only aggregate outcome counts may be public artifacts. Private repository evidence, complete Renovate lookup caches, and detailed logs must be encrypted before upload. Cache encryption uses the existing automation credential through standard input; never print it or pass it in command arguments. Signing keys remain in Actions secrets, and their public halves are registered only for commit signing.
 
-## State and verification
+## Unfinished work and verification
 
-Use `context/state.md` only for incomplete work, active risks, and future plans;
-remove resolved items rather than recording completion. Workflow changes SHALL
+Track unfinished work and active risks as [GitHub issues](https://github.com/FutureDevGuys/.github/issues): what remains, where its work lives (branch, worktree, pull request) and what it waits on. Search for an existing issue first, and close it when the work is done. Don't keep a status or state file in the repository. This repository is public, so keep private repository names and evidence out of issues. Workflow changes SHALL
 pass the repository unit suite and actionlint before commit.
