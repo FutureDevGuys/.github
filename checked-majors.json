@@ -1,0 +1,12 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Opt in to checked major upgrades with the shared policy. Keep project review labels and replacements on hold.",
+  "packageRules": [
+    {
+      "matchUpdateTypes": ["major"],
+      "minimumReleaseAge": "3 days",
+      "internalChecksFilter": "strict",
+      "addLabels": ["checked-major"]
+    }
+  ]
+}

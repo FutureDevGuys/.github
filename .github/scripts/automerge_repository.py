@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
+from workflow_pins import pins_only
 from merge_dependencies import ApiError, GitHub, REVIEW_HOLDS, SHA, Sweep
 
 EVIDENCE_ERRORS = (ApiError, KeyError, TypeError, AttributeError, ValueError, OSError)
@@ -72,7 +73,7 @@ class Caller:
         if len(commits) != 1:
             raise ProposalError("multiple_or_missing_commits")
         commit = commits[0]
-        if (not self.is_bot(commit.get("author")) or (commit.get("committer") or {}).get("id") != 19864447
+        if (commit["sha"] != pr["head"]["sha"] or not self.is_bot(commit.get("author")) or (commit.get("committer") or {}).get("id") != 19864447
                 or commit["commit"]["verification"]["verified"] is not True
                 or len(commit["parents"]) != 1):
             raise ProposalError("unverified_proposal")
@@ -82,8 +83,13 @@ class Caller:
             raise ProposalError("missing_bot_labels")
         paths = [path for f in files for path in (f["filename"], f.get("previous_filename", ""))]
         if any(path.startswith(".github/workflows/") for path in paths):
-            raise ProposalError("workflow_change")
-        return any(path.startswith(".github/") for path in paths) or any(
+            if (self.bot["id"] != 29139614 or not os.getenv("WORKFLOW_PIN_CHECK")
+                    or not pins_only(api, self.repo["full_name"], commit["parents"][0]["sha"], pr["head"]["sha"],
+                                     files, os.environ["WORKFLOW_PIN_CHECK"])):
+                raise ProposalError("workflow_change")
+        elif any(path.startswith(".github/") for path in paths):
+            return True
+        return any(
             e["event"] == "labeled" and e["label"]["name"].casefold() in REVIEW_HOLDS for e in events
         )
 

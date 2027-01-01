@@ -1,0 +1,8 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Hosted Renovate with checked major upgrades. Keep project review labels and replacements on hold.",
+  "extends": [
+    "github>FutureDevGuys/.github:mend",
+    "github>FutureDevGuys/.github:checked-majors"
+  ]
+}

@@ -130,6 +130,23 @@ class MergePipelineTests(unittest.TestCase):
         self.assertTrue(self.api.assert_expected_merge)
         self.assertEqual(self.sweep.records[-1]["reason"], "merge_verified")
 
+    def test_checked_major_requires_named_ci_even_if_routine_updates_do_not(self):
+        self.api.pr["labels"].append({"name": "checked-major"})
+        self.run_candidate()
+        self.assertEqual(self.sweep.records[-1]["reason"], "approval_required")
+        self.assertTrue(all(op[0] == "GET" for op in self.api.operations))
+        self.api.policy["repositories"][self.api.repository]["required_checks"] = [
+            {"name": "test", "app_slug": "github-actions"}
+        ]
+        self.run_candidate()
+        self.assertEqual(self.sweep.records[-1]["reason"], "required_check_missing")
+        self.api.checks = {"total_count": 1, "check_runs": [{
+            "head_sha": self.api.head, "name": "test", "status": "completed",
+            "conclusion": "success", "app": {"slug": "github-actions"},
+        }]}
+        self.run_candidate()
+        self.assertEqual(self.sweep.records[-1]["reason"], "merge_verified")
+
     def test_current_unapproved_hold_avoids_commit_and_file_pages(self):
         self.api.pr["labels"].append({"name": "manual-review"})
         with patch.object(self.api, "pages", wraps=self.api.pages) as pages:
@@ -344,7 +361,9 @@ class GenericPolicyTests(unittest.TestCase):
         self.assertTrue(any("matchManagers" not in row and "matchDatasources" not in row for row in rules))
         major = next(row for row in preset["packageRules"] if "major" in row.get("matchUpdateTypes", []))
         self.assertFalse(major.get("dependencyDashboardApproval", False))
-        self.assertIn("manual-review", major["addLabels"])
+        self.assertTrue(any("manual-review" in label for label in major["addLabels"]))
+        replacement = next(row for row in preset["packageRules"] if "replacement" in row.get("matchUpdateTypes", []))
+        self.assertIn("manual-review", replacement["addLabels"])
 
     def test_review_backlog_does_not_block_new_routine_updates(self):
         preset = json.loads((ROOT / "renovate-config.json").read_text())

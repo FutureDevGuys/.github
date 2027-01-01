@@ -172,6 +172,8 @@ class Sweep:
                 self.record(repository, number, "pending", "proposal_changed")
                 return
             needs_approval = bool(normalized_labels & REVIEW_HOLDS) or "automerge-candidate" not in labels
+            if "checked-major" in labels and not self.policy["repositories"][repository]["required_checks"]:
+                needs_approval = True
             head = pr["head"]["sha"]
             base = api.api(f"{prefix}/commits/{quote(default_branch, safe='')}")["sha"]
             comparison = api.api(f"{prefix}/compare/{base}...{head}")
@@ -191,7 +193,9 @@ class Sweep:
                 self.record(repository, number, "human", "approval_required")
                 return
             commits = api.pages(f"{prefix}/pulls/{number}/commits")
-            files = api.pages(f"{prefix}/pulls/{number}/files")
+            # Bind caller path decisions to the immutable head. Refresh validation
+            # rejects any truncated comparison against the PR's changed_files.
+            files = comparison["files"] if self.caller else api.pages(f"{prefix}/pulls/{number}/files")
             if self.caller:
                 needs_approval = self.caller.review_required(api, pr, commits, files) or needs_approval
             refresh = evaluate_refresh_candidate(repository=repository, policy=self.policy, pull_request=normalized, commits=commits, changed_files=files, comparison=comparison, current_base_sha=base)
@@ -283,6 +287,11 @@ class Sweep:
             try:
                 response = api.api(f"{prefix}/pulls/{number}/merge", "PUT", {"sha": head, "merge_method": "squash"})
             except ApiError as error:
+                if self.caller and error.status == 403 and any(
+                    f["filename"].startswith(".github/workflows/") for f in files
+                ):
+                    self.record(repository, number, "blocked", "workflow_merge_denied")
+                    return
                 if error.status in {405, 409, 422}:
                     self.record(repository, number, "pending", "merge_rejected")
                     return

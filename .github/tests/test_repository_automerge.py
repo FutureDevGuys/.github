@@ -1,6 +1,7 @@
 """Exercise the reusable merger from its event file through the GitHub API boundary."""
 from contextlib import redirect_stdout
 from copy import deepcopy
+import base64
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import automerge_repository as merger
 class CallerAPI(FakeGitHub):
     def __init__(self):
         super().__init__()
+        self.content = {}
         self.repository = "example/project"
         self.repo = {"id": 42, "node_id": "R_example", "owner": {"login": "example"},
                      "full_name": self.repository, "default_branch": "stable", "allow_squash_merge": True}
@@ -42,6 +44,14 @@ class CallerAPI(FakeGitHub):
         return super().pages(path)
 
     def api(self, path, method="GET", data=None):
+        if "/contents/" in path:
+            ref = path.split("?ref=")[1]
+            content = self.content.get(path, self.content[ref])
+            return {"type": "file", "encoding": "base64", "content": base64.b64encode(content.encode()).decode()}
+        if path == "repos/actions/checkout/commits/tags/v7":
+            return {"sha": "3" * 40}
+        if path.startswith("repos/actions/checkout/commits/tags/"):
+            raise merger.ApiError(404)
         if path == f"user/{self.bot['id']}":
             return self.bot
         if path == "repos/example/project":
@@ -97,7 +107,10 @@ class RepositoryMergeTests(unittest.TestCase):
         self.assertTrue(caller["on"]["schedule"])
         self.assertIn(workflow.name + "@", caller["jobs"]["merge"]["uses"])
         self.assertIn("github.event_name == 'schedule'", job["if"])
-        self.assertEqual(shared["on"]["workflow_call"]["inputs"]["trusted-bot-id"]["default"], "41898282")
+        inputs = shared["on"]["workflow_call"]["inputs"]
+        self.assertEqual(inputs["trusted-bot-id"]["default"], "41898282")
+        self.assertFalse(inputs["workflow-pin-check"]["default"])
+        self.assertEqual(job["steps"][-1]["env"]["WORKFLOW_PIN_CHECK"], "${{ inputs.workflow-pin-check }}")
         check = self.api.checks["check_runs"][0]
         check.update(status="in_progress", conclusion=None)
         self.assertIn("check_pending", self.invoke())
@@ -295,3 +308,84 @@ class RepositoryMergeTests(unittest.TestCase):
         self.api.files = [{"filename": ".github/actions/setup/action.yml"}]
         self.assertIn("approval_required", self.invoke())
         self.assert_no_writes()
+
+    def workflow_fixture(self):
+        self.env.update(WORKFLOW_PIN_CHECK="test.yml")
+        self.api.files = [{"filename": ".github/workflows/test.yml", "status": "modified"}]
+        old = f"""jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@{'1'*40} # v6
+      - run: |
+          runs-on: ubuntu-24.04
+"""
+        self.api.content[self.api.base] = old
+        self.api.content[self.api.head] = old.replace("24.04", "26.04", 1).replace("1"*40+" # v6", "3"*40+" # v7")
+        self.assertIn("workflow_change", self.invoke())
+        self.env.update(TRUSTED_BOT_ID="29139614")
+        self.api.bot.update(id=29139614, login="renovate[bot]", node_id="MDM6Qm90MjkxMzk2MTQ=")
+        self.api.commits[0]["commit"]["author"].update(
+            name="renovate[bot]", email="29139614+renovate[bot]@users.noreply.github.com")
+
+    def test_only_opted_in_mend_pins_can_merge_after_green_ci(self):
+        self.workflow_fixture()
+        self.env.update(WORKFLOW_PIN_CHECK="")
+        self.assertIn("workflow_change", self.invoke())
+        self.env.update(WORKFLOW_PIN_CHECK="other.yml")
+        self.assertIn("workflow_change", self.invoke())
+        self.env.update(WORKFLOW_PIN_CHECK="test.yml", DRY_RUN="true")
+        self.assertIn("would_merge", self.invoke())
+        self.env.update(DRY_RUN="false")
+        check = self.api.checks["check_runs"][0]
+        check["conclusion"] = "failure"
+        self.assertNotIn("merge_verified", self.invoke())
+        check["conclusion"] = "success"
+        self.assert_no_writes()
+        self.assertIn("merge_verified", self.invoke())
+        self.assertTrue(self.api.assert_expected_merge)
+
+    def test_workflow_opt_in_cannot_override_review_or_admit_other_edits(self):
+        self.workflow_fixture()
+        valid = self.api.content[self.api.head]
+        for content in (valid.replace("actions/", "other/"), valid.replace("checkout", "upload-artifact"),
+                        valid.replace("3"*40, "4"*40), valid.replace("26.04", "22.04"), valid.replace("# v7", "# v8"),
+                        valid.replace("24.04", "26.04"), valid + "permissions: write-all\n"):
+            self.api.content[self.api.head] = content
+            self.assertIn("workflow_change", self.invoke())
+        self.api.content[self.api.head] = valid
+        self.api.files.append({"filename": "README.md", "status": "modified"})
+        self.api.pr["changed_files"] = 2
+        self.assertIn("workflow_change", self.invoke())
+        self.api.files.pop()
+        self.api.pr["changed_files"] = 1
+        self.api.files[0]["status"] = "renamed"
+        self.assertIn("workflow_change", self.invoke())
+        self.api.files[0]["status"] = "modified"
+        self.api.events.append({"event": "labeled", "actor": self.api.bot, "label": {"name": "manual-review"}})
+        self.assertIn("approval_required", self.invoke())
+        self.assert_no_writes()
+
+    def test_every_new_pin_must_also_change_in_the_test_workflow(self):
+        self.workflow_fixture()
+        self.api.files.append({"filename": ".github/workflows/release.yml", "status": "modified"})
+        self.api.pr["changed_files"] = 2
+        key = "repos/example/project/contents/.github/workflows/release.yml?ref=" + self.api.head
+        self.api.content[key] = self.api.content[self.api.head].replace("26.04", "28.04")
+        self.assertIn("workflow_change", self.invoke())
+        self.assert_no_writes()
+        del self.api.content[key]
+        self.assertIn("merge_verified", self.invoke())
+
+    def test_denied_workflow_merge_is_a_per_proposal_result(self):
+        self.workflow_fixture()
+        request = self.api.api
+
+        def deny(path, method="GET", data=None):
+            if path.endswith("/merge"):
+                raise merger.ApiError(403)
+            return request(path, method, data)
+
+        with patch.object(self.api, "api", side_effect=deny):
+            self.assertIn("workflow_merge_denied", self.invoke())
+        self.assertFalse(self.output.exists())

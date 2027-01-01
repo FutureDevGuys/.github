@@ -1,6 +1,7 @@
 """Exercise the pinned Renovate CLI against public registry fixtures in lookup mode."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,6 +11,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PresetIntegration(unittest.TestCase):
+    def test_major_labels(self):
+        subprocess.run(["node", Path(__file__).with_name("verify_major_labels.mjs"), shutil.which("renovate")],
+                       check=True, timeout=60)
+
     def test_grouping(self):
         image = subprocess.check_output(
             ["yq", "-er", ".env.RENOVATE_IMAGE", ROOT / ".github/workflows/renovate.yml"], text=True,

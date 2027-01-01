@@ -11,6 +11,10 @@ on:
         description: GitHub user ID of the one trusted writer bot (defaults to GitHub Actions)
         type: string
         default: '41898282'
+      workflow-pin-check:
+        description: PR workflow filename that must also update every proposed Action or runner pin
+        type: string
+        default: ""
       dry-run:
         description: Evaluate without merging or requesting a rebase
         type: boolean
@@ -56,6 +60,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TRUSTED_BOT_ID: ${{ inputs.trusted-bot-id }}
+          WORKFLOW_PIN_CHECK: ${{ inputs.workflow-pin-check }}
           REQUIRED_CHECK: ${{ inputs.required-check }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: python3 .github/scripts/automerge_repository.py
