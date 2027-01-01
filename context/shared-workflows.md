@@ -6,9 +6,9 @@
 
 The [repository README](../README.md#renovate) owns the shared dependency-automation workflow, current scheduling, encrypted cache/diagnostics, signing, and human approval interface. Native Renovate extraction and generic classification apply to every adopter. Repositories own optional package rules and hash-verified post-upgrade tasks in their own `renovate.json`; the central runner does not maintain workload path lists or script-version inventories.
 
-### Renovate for external callers
+### Choosing a writer
 
-[External adoption](../README.md#running-renovate-outside-futuredevguys) covers the Mend-hosted preset, the single-file Actions writer with optional checked merges, and read-only preview. [The standalone merger](../README.md#optional-checked-merges-for-external-repositories) supports Mend and existing split callers. None enrolls the caller in organization automation.
+[Choose Mend by default](../README.md#choosing-a-renovate-writer) for new projects. Alternatives include the single-file Actions writer with optional checked merges, and read-only preview. [The standalone merger](../README.md#optional-checked-merges-for-external-repositories) supports Mend and existing split callers. None enrolls the caller in organization automation.
 
 ### Optional Docker image compatibility
 

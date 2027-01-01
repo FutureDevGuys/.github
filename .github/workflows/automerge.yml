@@ -23,9 +23,6 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      GH_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
-      ARTIFACT_ENCRYPTION_KEY: ${{ secrets.RENOVATE_TOKEN }}
     steps:
       - name: Checkout exact automation source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -34,6 +31,8 @@ jobs:
 
       - name: Resolve exact marker adopters
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
         run: |
           set -euo pipefail
           umask 077
@@ -43,11 +42,15 @@ jobs:
             > "$RUNNER_TEMP/dependency-private/adoption.log" 2>&1
 
       - name: Merge with current evidence and bounded branch recovery
+        env:
+          GH_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
         run: python3 .github/scripts/merge_dependencies.py
 
       - name: Preserve private diagnostics with encryption
         if: always()
         shell: bash
+        env:
+          ARTIFACT_ENCRYPTION_KEY: ${{ secrets.RENOVATE_TOKEN }}
         run: |
           set -euo pipefail
           umask 077
@@ -80,6 +83,8 @@ jobs:
       - name: Request one targeted Renovate recovery
         if: ${{ !cancelled() && steps.evidence.outcome == 'success' && (github.event_name == 'schedule' || inputs.allowRecovery) }}
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
         run: |
           set -euo pipefail
           recovery="$RUNNER_TEMP/dependency-private/recovery-repositories.json"

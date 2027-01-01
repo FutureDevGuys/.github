@@ -4,9 +4,15 @@ This repository is the shared automation home for `FutureDevGuys`.
 
 ## Renovate
 
-The shared preset is `renovate-config.json`; `.github/renovate-config.js` contains runtime configuration only. Active repositories opt in with the minimal dependency-automation marker below. They inherit the shared defaults without needing a local Renovate configuration. Repositories can add ordinary `renovate.json` package rules for their own approval requirements, disabled managers, or native post-upgrade tasks.
+**Start with [Mend hosted Renovate](#hosted-renovate-on-mend)** for personal and organization repositories. Install the App and extend one public preset. New projects can follow the same policy regardless of owner. Keep one writer per repository.
 
-The default pipeline runs Renovate every six hours, then immediately runs the central merge sweep. The sweep also runs hourly for recovery. Renovate creates signed commits and labels candidates; the separate merge owner verifies repository and author identity, current base/head, all observed check/status results, GitHub mergeability, and merge postconditions. It can refresh a trusted branch and re-evaluate it in the same run. Conflicts or unsigned branches blocked by repository protection request native Renovate reconstruction, with at most one targeted recovery run in a dispatch chain. Signature enforcement follows each repository's protection; a native GitHub rebase that loses a signature does not introduce a new global hold on repositories without that requirement.
+| Who runs the scan | When to choose it | Where the work runs |
+| --- | --- | --- |
+| [Mend](#hosted-renovate-on-mend) | Default for unattended proposals | Mend processes the source. Your repository runs CI and any optional merge job. |
+| [Repository Actions](#automatic-prs-without-a-stored-token) | Keep scanning inside your own Actions account | GitHub bills the caller even when the reusable workflow is public. |
+| [Central Actions](#dependency-automation-marker) | Existing organization workloads that need approved hooks or shared encrypted recovery | The public policy repository runs trusted scans across enrolled repositories. Read [the privacy boundary](#privacy-and-api-limits) first. |
+
+### Shared update policy
 
 Minor, patch, pin, digest, lockfile-maintenance and rollback updates are automatically eligible after the configured release-age and check requirements. By default, major upgrades and replacements are created with a persistent `manual-review` label and require one current-head maintainer approval before the checked merge path. The Dependency Dashboard remains available for visibility and rebase requests; creation approval is not used as proof of merge approval. There is no central list of workload paths or repository-specific exceptions. Each repository owns any additional approval policy.
 
@@ -16,13 +22,13 @@ The shared policy batches routine npm `devDependencies` and Composer `require-de
 
 The sweep refreshes or requests a signed rebuild of a trusted manually held PR before waiting for approval, so the reviewer receives a current merge candidate. Repositories that need extra approval must configure `addLabels: ["manual-review"]` in the relevant package rule. That merge-time rule protects both existing and future PRs. Native dashboard approval only controls PR creation and must not be confused with merge authorization. Renovate preserves labels edited by another account, so an initial migration may also require reconciling old missing classification labels once.
 
-### Running Renovate outside FutureDevGuys
+### Choosing a Renovate writer
 
-Use exactly one writer. For unattended PRs and fewer billed scans on private repositories, choose Mend. If you prefer to keep the scan on GitHub, use the one-file Actions setup. FutureDevGuys repositories keep the [organization marker](#dependency-automation-marker).
+Before switching an enrolled project to Mend, remove its [central marker](#dependency-automation-marker), verify the next inventory excludes it and wait for running scans to finish. The policy repository itself is always a central target.
 
 #### Hosted Renovate on Mend
 
-Install the [Renovate GitHub App](https://github.com/apps/renovate) only on the repositories Mend may read and update. Before switching, disable other Renovate writers. Finish or close their open proposals and remove obsolete bot branches after checking for unique work. Edit `renovate.json` in the onboarding PR to contain the following, then merge it. For an existing config, add the preset to `extends` and keep your project rules.
+Install the [Renovate GitHub App](https://github.com/apps/renovate) only on the repositories Mend may read and update. Choose **Renovate Only** and **Scan and Alert** for interactive PRs. Disable other Renovate writers before onboarding. Finish or close their open proposals and remove obsolete bot branches after checking for unique work. Edit `renovate.json` in the onboarding PR to contain the following, then merge it. For an existing config, add the preset to `extends` and keep your project rules.
 
 ```json
 {
@@ -30,7 +36,7 @@ Install the [Renovate GitHub App](https://github.com/apps/renovate) only on the 
 }
 ```
 
-This is enough for proposals. [The hosted preset](mend.json) follows the [shared policy](renovate-config.json) on its default branch and lets Renovate rebase according to branch protection, conflicts and explicit requests. The shared hourly limit controls new PRs while held majors leave room for routine updates. Keep the default `renovate/` branch prefix, labels and disabled native automerge when using the [optional checked merger](#optional-checked-merges-for-external-repositories). Review local presets for conflicting automerge rules. No scanning workflow, personal token or shared runner secret is needed.
+If the onboarding PR suggests the generic organization preset, replace it with the hosted preset above. Check the first scan in the Mend dashboard, then verify the dashboard issue or a proposed update on GitHub. This is enough for proposals. [The hosted preset](mend.json) follows the [shared policy](renovate-config.json) on its default branch and lets Renovate rebase according to branch protection, conflicts and explicit requests. The shared hourly limit controls new PRs while held majors leave room for routine updates. Keep the default `renovate/` branch prefix, labels and disabled native automerge when using the [optional checked merger](#optional-checked-merges-for-external-repositories). Review local presets for conflicting automerge rules. No scanning workflow, personal token or shared runner secret is needed.
 
 [Mend Community Cloud](https://docs.mend.io/renovate/latest/mend-renovate-cloud) runs the scan within its own scheduling and resource limits. [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) still applies to your CI, merge jobs and builds. Repositories that depend on self-hosted post-upgrade commands need a compatible writer.
 
@@ -71,7 +77,7 @@ Use `@main` only if you trust future changes to this repository with those write
 
 #### Read-only preview or dedicated bot
 
-On GitHub.com, call [Renovate one repository](.github/workflows/renovate-repository.yml) from the repository you want to update. Replace `FULL_COMMIT_SHA` with a reviewed 40-character commit of this repository. That revision supplies the runner, image digest and shared preset. FutureDevGuys repositories continue to use the organization marker.
+On GitHub.com, call [Renovate one repository](.github/workflows/renovate-repository.yml) from the repository you want to update. Replace `FULL_COMMIT_SHA` with a reviewed 40-character commit of this repository. That revision supplies the runner, image digest and shared preset. An existing central marker must be removed before activating a second writer.
 
 ```yaml
 name: Preview dependency updates
@@ -153,11 +159,19 @@ Native `postUpgradeTasks` are opt-in. The shared runtime permits only a fixed Py
 
 ### Privacy and API limits
 
+The public central workflow reads private source and metadata in plaintext on the runner. GitHub users with [read access to the public workflow repository](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) can download its artifacts. Encryption protects saved payloads. Job names, inputs, console output, summaries, artifact names, sizes and timing remain visible. Keep private names out of dispatch inputs. Use only trusted repositories, reviewed workflow revisions and approved hooks. Steps on one runner share a filesystem. Step-specific credentials reduce exposure without providing isolation.
+
+A private repository calling a public reusable workflow keeps the run in the caller's context. [Billing follows the caller](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#how-reusable-workflows-use-runners). This library never forwards a caller's private projects to our public runner. Mend and single-repository callers do not use these public cache artifacts.
+
 Detailed logs and private merge evidence are encrypted before upload; only aggregate outcome counts are published in plaintext. The complete Renovate lookup/HTTP/repository cache is also encrypted and restored between runs. Encryption uses the existing automation credential through GnuPG's standard-input interface, so credential rotation intentionally invalidates older cache/diagnostic artifacts. Administrators with custody of that credential can decrypt retained artifacts with `.github/scripts/private_artifacts.py`; never paste the credential into arguments or logs.
 
 The runtime passes both the platform token and `GITHUB_COM_TOKEN`, with an explicit authenticated GitHub host rule. A dedicated `GITHUB_COM_TOKEN` secret is used when present, otherwise the existing platform token is reused. This avoids anonymous GitHub API limits during preset/changelog/tool lookup. The low per-repository PR creation rate and complete persistent cache reduce repeat work. Open review-held PRs do not consume a concurrent-PR or branch cap, so they cannot starve routine updates; the API-budget guard and runtime timeout still bound each run. Only the two newest encrypted cache snapshots are retained, avoiding storage growth from four runs per day; private diagnostics expire separately after seven days. Network/server failures get one bounded retry; authentication/configuration failures and exhausted API budgets do not trigger a futile retry loop. Scheduled runs provide recovery after provider outages or quota resets.
 
 ### How the central runner saves work
+
+The shared preset is `renovate-config.json`; `.github/renovate-config.js` contains runtime configuration only. Eligible organization repositories opt in with the minimal dependency-automation marker below. They inherit the shared defaults without needing a local Renovate configuration. Repositories can add ordinary `renovate.json` package rules for their own approval requirements, disabled managers, or native post-upgrade tasks.
+
+The central pipeline runs Renovate every six hours, then immediately runs the central merge sweep. The sweep also runs hourly for recovery. Renovate creates signed commits and labels candidates; the separate merge owner verifies repository and author identity, current base/head, all observed check/status results, GitHub mergeability, and merge postconditions. It can refresh a trusted branch and re-evaluate it in the same run. Conflicts or unsigned branches blocked by repository protection request native Renovate reconstruction, with at most one targeted recovery run in a dispatch chain. Signature enforcement follows each repository's protection; a native GitHub rebase that loses a signature does not introduce a new global hold on repositories without that requirement.
 
 The organization marker stays manual. Each scheduled scan checks the full inventory, including unchanged repositories, because a new upstream release can appear without a local commit. A transient retry skips repositories with an explicit successful completion and no reported error. Missing completion evidence keeps a repository in the retry. Ambiguous or global errors retain the full retry set. The original one-retry cap, rate guards and merge follow-up still apply.
 
@@ -167,7 +181,7 @@ Automatic recovery passes only the originating run ID. The next job downloads th
 
 The cache is compressed once, encrypted, uploaded without extra compression and restored in one pass into a private staging directory. Use an empty or absent destination for restore. Encryption protects stored artifacts. The runner processes plaintext while executing, so keep sensitive inputs and diagnostics out of public workflow logs.
 
-## Required Actions secrets
+## Central runner secrets
 
 - `RENOVATE_TOKEN` for the configured automation principal
 - `RENOVATE_GIT_PRIVATE_KEY`, a dedicated signing-only private key whose public key is registered with that principal

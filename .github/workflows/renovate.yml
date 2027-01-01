@@ -46,20 +46,6 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      GH_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
-      RENOVATE_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
-      GITHUB_COM_TOKEN: ${{ secrets.GITHUB_COM_TOKEN || secrets.RENOVATE_TOKEN }}
-      RENOVATE_GIT_PRIVATE_KEY: ${{ secrets.RENOVATE_GIT_PRIVATE_KEY }}
-      RENOVATE_GIT_IGNORED_AUTHORS: ${{ vars.RENOVATE_GIT_IGNORED_AUTHORS }}
-      RENOVATE_CONFIG_PRESET: github>${{ github.repository }}:renovate-config#${{ github.sha }}
-      RENOVATE_DRY_RUN: ${{ inputs.dryRun != 'off' && inputs.dryRun || '' }}
-      RENOVATE_REPOSITORY_CACHE: ${{ inputs.repoCache || 'enabled' }}
-      ARTIFACT_ENCRYPTION_KEY: ${{ secrets.RENOVATE_TOKEN }}
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-      GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
-      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
     steps:
       - name: Checkout exact automation source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -70,6 +56,8 @@ jobs:
         if: inputs.recovery || inputs.recoveryRun
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ENCRYPTION_KEY: ${{ secrets.RENOVATE_TOKEN }}
           RECOVERY_RUN: ${{ inputs.recoveryRun }}
           RECOVERY: ${{ inputs.recovery }}
         run: |
@@ -85,6 +73,7 @@ jobs:
       - name: Resolve adopters and authenticated source
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
           RECOVERY: ${{ inputs.recovery }}
           REQUESTED_REPOSITORIES: ${{ inputs.repositories || '' }}
         run: |
@@ -118,6 +107,12 @@ jobs:
 
       - name: Restore cache and authenticate registries
         shell: bash
+        env:
+          ARTIFACT_ENCRYPTION_KEY: ${{ secrets.RENOVATE_TOKEN }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: |
           set -euo pipefail
           umask 077
@@ -138,11 +133,26 @@ jobs:
           fi
 
       - name: Run authenticated Renovate with bounded recovery
+        env:
+          RENOVATE_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
+          GITHUB_COM_TOKEN: ${{ secrets.GITHUB_COM_TOKEN || secrets.RENOVATE_TOKEN }}
+          RENOVATE_GIT_PRIVATE_KEY: ${{ secrets.RENOVATE_GIT_PRIVATE_KEY }}
+          RENOVATE_GIT_IGNORED_AUTHORS: ${{ vars.RENOVATE_GIT_IGNORED_AUTHORS }}
+          RENOVATE_CONFIG_PRESET: github>${{ github.repository }}:renovate-config#${{ github.sha }}
+          RENOVATE_DRY_RUN: ${{ inputs.dryRun != 'off' && inputs.dryRun || '' }}
+          RENOVATE_REPOSITORY_CACHE: ${{ inputs.repoCache || 'enabled' }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: python3 .github/scripts/run_renovate.py
 
       - name: Encrypt cache and private diagnostics
         if: always()
         shell: bash
+        env:
+          ARTIFACT_ENCRYPTION_KEY: ${{ secrets.RENOVATE_TOKEN }}
+          RENOVATE_REPOSITORY_CACHE: ${{ inputs.repoCache || 'enabled' }}
         run: |
           set -euo pipefail
           umask 077
@@ -177,6 +187,8 @@ jobs:
       - name: Retain only two encrypted cache snapshots
         if: always() && hashFiles('encrypted/cache.tar.gz.gpg') != ''
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --paginate --slurp \
@@ -195,4 +207,5 @@ jobs:
           test "$current_authority_sha" = "$GITHUB_SHA"
           gh workflow run automerge.yml --repo "$GITHUB_REPOSITORY" --ref main -f "allowRecovery=${ALLOW_RECOVERY}"
         env:
+          GH_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
           ALLOW_RECOVERY: ${{ !inputs.recovery }}

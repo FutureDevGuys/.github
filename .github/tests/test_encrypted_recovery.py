@@ -69,3 +69,47 @@ class RecoveryTests(unittest.TestCase):
         self.env.update(RECOVERY="true", RECOVERY_RUN="")
         self.step("Read encrypted recovery targets", success=False)
         self.assertFalse((self.root / "recovery-download").exists())
+
+    def test_central_credentials_are_step_scoped_and_uploads_are_bounded(self):
+        recipients = {}
+        local_token = "${{ github.token }}"
+        automation = "${{ secrets.RENOVATE_TOKEN }}"
+        uploads = {}
+        for name in ("automerge", "renovate"):
+            path = ROOT / f".github/workflows/{name}.yml"
+            workflow = json.loads(subprocess.check_output(["yq", "-o=json", ".", path]))
+            self.assertNotIn("secrets.", json.dumps(workflow.get("env", {})))
+            for job in workflow["jobs"].values():
+                self.assertNotIn("secrets.", json.dumps(job.get("env", {})))
+                for step in job["steps"]:
+                    if "uses" in step:
+                        self.assertNotIn("secrets.", json.dumps(step))
+                    if step.get("uses", "").startswith("actions/upload-artifact@"):
+                        uploads[step["with"]["name"]] = step["with"]["path"]
+                    for key, value in step.get("env", {}).items():
+                        if key in {"GH_TOKEN", "ARTIFACT_ENCRYPTION_KEY", "RENOVATE_GIT_PRIVATE_KEY", "RENOVATE_TOKEN"}:
+                            recipients.setdefault(key, {})[step["name"]] = value
+        scan = "Run authenticated Renovate with bounded recovery"
+        self.assertEqual(recipients["RENOVATE_GIT_PRIVATE_KEY"], {scan: "${{ secrets.RENOVATE_GIT_PRIVATE_KEY }}"})
+        self.assertEqual(recipients["RENOVATE_TOKEN"], {scan: automation})
+        self.assertEqual(recipients["GH_TOKEN"], {
+            "Read encrypted recovery targets": local_token,
+            "Retain only two encrypted cache snapshots": local_token,
+            "Resolve adopters and authenticated source": automation,
+            "Trigger centralized automerge follow-up": automation,
+            "Resolve exact marker adopters": automation,
+            "Merge with current evidence and bounded branch recovery": automation,
+            "Request one targeted Renovate recovery": automation,
+        })
+        self.assertEqual(recipients["ARTIFACT_ENCRYPTION_KEY"], {
+            "Read encrypted recovery targets": automation,
+            "Restore cache and authenticate registries": automation,
+            "Encrypt cache and private diagnostics": automation,
+            "Preserve private diagnostics with encryption": automation,
+        })
+        self.assertEqual(uploads, {
+            "automerge-summary": "automerge-summary.json",
+            "automerge-diagnostics-encrypted": "encrypted/automerge.tar.gz.gpg",
+            "renovate-cache-encrypted": "encrypted/cache.tar.gz.gpg",
+            "renovate-diagnostics-encrypted": "encrypted/diagnostics.tar.gz.gpg",
+        })
